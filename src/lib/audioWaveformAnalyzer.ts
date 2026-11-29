@@ -18,6 +18,12 @@ export interface GlobalAudioProfile {
   voiceThreshold: number;
 }
 
+export interface DualStemContext {
+  bgBuffer: AudioBuffer;
+  bgOffsetSec: number;
+  energyScale?: number;
+}
+
 export interface SegmentWaveformMetrics {
   speechStart: number;
   speechEnd: number;
@@ -41,7 +47,7 @@ function computeFrameVocalRMS(
   bufLen: number
 ): { rawRMS: number; vocalRMS: number } {
   const limit = Math.min(frameSize, bufLen - startIdx);
-  if (limit <= 1) return { rawRMS: 0, vocalRMS: 0 };
+  if (limit <= 1 || startIdx < 0) return { rawRMS: 0, vocalRMS: 0 };
 
   let sumSq = 0;
   let vocalSumSq = 0;
@@ -66,17 +72,47 @@ function computeFrameVocalRMS(
   };
 }
 
+function getAlignedBgEnergyAtTime(
+  dualStem: DualStemContext | undefined,
+  sourceTimeSec: number,
+  windowSec: number
+): number {
+  if (!dualStem) return 0;
+  const bg = dualStem.bgBuffer;
+  const bgSr = bg.sampleRate;
+  const bgTime = sourceTimeSec + dualStem.bgOffsetSec;
+  if (bgTime < 0 || bgTime >= bg.duration) return 0;
+
+  const startIdx = Math.max(0, Math.floor(bgTime * bgSr));
+  const frameSize = Math.max(64, Math.floor(bgSr * windowSec));
+  if (startIdx + 2 >= bg.length) return 0;
+
+  const ch0 = bg.getChannelData(0);
+  const ch1 = bg.numberOfChannels > 1 ? bg.getChannelData(1) : null;
+  const { rawRMS, vocalRMS } = computeFrameVocalRMS(
+    ch0,
+    ch1,
+    startIdx,
+    frameSize,
+    bg.length
+  );
+  const scale = dualStem.energyScale ?? 1.0;
+  return (0.45 * rawRMS + 0.55 * vocalRMS) * scale;
+}
+
 /**
  * Pass 1: Sample windows across the entire track to calibrate noise floor & speech gate.
  */
 export function calibrateGlobalAudioProfile(
-  audioBuffer: AudioBuffer
+  audioBuffer: AudioBuffer,
+  dualStem?: DualStemContext
 ): GlobalAudioProfile {
   const sampleRate = audioBuffer.sampleRate;
   const ch0 = audioBuffer.getChannelData(0);
   const ch1 = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : null;
 
-  const frameSize = Math.max(64, Math.floor(sampleRate * 0.02)); // 20ms
+  const winSec = 0.02;
+  const frameSize = Math.max(64, Math.floor(sampleRate * winSec)); // 20ms
   const strideSamples = Math.max(frameSize, Math.floor(sampleRate * 0.05)); // step every 50ms
   const values: number[] = [];
 
@@ -88,7 +124,13 @@ export function calibrateGlobalAudioProfile(
       frameSize,
       audioBuffer.length
     );
-    values.push(0.45 * rawRMS + 0.55 * vocalRMS);
+    const origEnergy = 0.45 * rawRMS + 0.55 * vocalRMS;
+    if (dualStem) {
+      const bgEnergy = getAlignedBgEnergyAtTime(dualStem, pos / sampleRate, winSec);
+      values.push(Math.max(0, origEnergy - 0.92 * bgEnergy));
+    } else {
+      values.push(origEnergy);
+    }
   }
 
   if (values.length === 0) {
@@ -118,9 +160,10 @@ export function analyzeAudioRange(
   audioBuffer: AudioBuffer,
   startTime: number,
   endTime: number,
-  globalProfile?: GlobalAudioProfile
+  globalProfile?: GlobalAudioProfile,
+  dualStem?: DualStemContext
 ): SegmentWaveformMetrics {
-  const profile = globalProfile ?? calibrateGlobalAudioProfile(audioBuffer);
+  const profile = globalProfile ?? calibrateGlobalAudioProfile(audioBuffer, dualStem);
   const sampleRate = audioBuffer.sampleRate;
   const totalDuration = audioBuffer.duration;
 
@@ -149,11 +192,13 @@ export function analyzeAudioRange(
   const ch0 = audioBuffer.getChannelData(0);
   const ch1 = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : null;
 
-  const frameSize = Math.max(64, Math.floor(sampleRate * 0.02)); // 20ms window
+  const winSec = 0.02;
+  const frameSize = Math.max(64, Math.floor(sampleRate * winSec)); // 20ms window
   const hopSize = Math.max(32, Math.floor(sampleRate * 0.01)); // 10ms hop
   const numFrames = Math.max(1, Math.floor((numSamples - frameSize) / hopSize) + 1);
 
   const combinedRMS = new Float32Array(numFrames);
+  const bgRMS = new Float32Array(numFrames);
   let totalRMS = 0;
 
   for (let f = 0; f < numFrames; f++) {
@@ -165,9 +210,17 @@ export function analyzeAudioRange(
       frameSize,
       audioBuffer.length
     );
-    const val = 0.45 * rawRMS + 0.55 * vocalRMS;
-    combinedRMS[f] = val;
-    totalRMS += val;
+    const origEnergy = 0.45 * rawRMS + 0.55 * vocalRMS;
+    if (dualStem) {
+      const bgVal = getAlignedBgEnergyAtTime(dualStem, offset / sampleRate, winSec);
+      bgRMS[f] = bgVal;
+      const isolated = Math.max(0, origEnergy - 0.92 * bgVal);
+      combinedRMS[f] = isolated;
+      totalRMS += isolated;
+    } else {
+      combinedRMS[f] = origEnergy;
+      totalRMS += origEnergy;
+    }
   }
 
   const avgRMS = totalRMS / numFrames;
@@ -241,7 +294,7 @@ export function analyzeAudioRange(
 
   // Detect internal silent/breath pauses (>= 220ms) between firstVoice and lastVoice
   // so long overruns can place smooth Freeze+Zoom breaks on real pauses instead of dumping all at end
-  const pauseCandidates: Array<{ mid: number; dur: number }> = [];
+  const pauseCandidates: Array<{ mid: number; score: number }> = [];
   let silenceRunStart = -1;
   for (let f = firstVoice; f <= lastVoice; f++) {
     if (!isVoice[f]) {
@@ -254,7 +307,17 @@ export function analyzeAudioRange(
           const midFrame = silenceRunStart + lenFrames * 0.5;
           const midSec = clampedStart + (midFrame * hopSize) / sampleRate;
           if (midSec > clampedStart + 1.2 && midSec < clampedEnd - 1.2) {
-            pauseCandidates.push({ mid: Number(midSec.toFixed(2)), dur: durSec });
+            let bgAtMid = 0;
+            if (dualStem) {
+              const f0 = Math.max(0, Math.floor(midFrame) - 10);
+              const f1 = Math.min(numFrames - 1, Math.floor(midFrame) + 10);
+              for (let bf = f0; bf <= f1; bf++) {
+                if (bgRMS[bf] > bgAtMid) bgAtMid = bgRMS[bf];
+              }
+            }
+            // Prefer quieter BGM/SFX regions over loud explosions or drum hits when placing freeze anchors
+            const score = durSec / (1 + bgAtMid * 8);
+            pauseCandidates.push({ mid: Number(midSec.toFixed(2)), score });
           }
         }
         silenceRunStart = -1;
@@ -262,9 +325,9 @@ export function analyzeAudioRange(
     }
   }
 
-  // Pick top up to 3 longest well-spaced internal pauses (>= 2.2s apart)
+  // Pick top up to 3 highest-scoring well-spaced internal pauses (>= 2.2s apart)
   const internalPauses: number[] = [];
-  for (const cand of pauseCandidates.sort((a, b) => b.dur - a.dur)) {
+  for (const cand of pauseCandidates.sort((a, b) => b.score - a.score)) {
     if (internalPauses.every((t) => Math.abs(t - cand.mid) >= 2.2)) {
       internalPauses.push(cand.mid);
     }
@@ -303,17 +366,19 @@ export function analyzeAudioRange(
  */
 export function analyzeSegmentsWaveforms(
   audioBuffer: AudioBuffer,
-  segments: DubbingSegment[]
+  segments: DubbingSegment[],
+  dualStem?: DualStemContext
 ): Map<number, AudioWaveformAnalysis> {
   const resultMap = new Map<number, AudioWaveformAnalysis>();
-  const globalProfile = calibrateGlobalAudioProfile(audioBuffer);
+  const globalProfile = calibrateGlobalAudioProfile(audioBuffer, dualStem);
 
   for (const seg of segments) {
     const metrics = analyzeAudioRange(
       audioBuffer,
       seg.startTime,
       seg.endTime,
-      globalProfile
+      globalProfile,
+      dualStem
     );
 
     resultMap.set(seg.id, {
@@ -325,6 +390,7 @@ export function analyzeSegmentsWaveforms(
       origSilenceAfter: metrics.silenceAfter,
       origInternalPauses: metrics.internalPauses,
       origAvgRMS: metrics.avgRMS,
+      usedUvrSubtraction: Boolean(dualStem),
     });
   }
 

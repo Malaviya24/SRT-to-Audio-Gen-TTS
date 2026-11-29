@@ -43,6 +43,17 @@ export interface AudioWaveformAnalysis {
   autoSpeedFactor?: number;
   autoFreezeDuration?: number;
   speedZones?: SpeedZone[];        // waveform-guided speed sub-ranges
+  usedUvrSubtraction?: boolean;    // true when isolated speech envelope subtracted UVR BG stem
+}
+
+export interface BackgroundAudioConfig {
+  fileName: string;
+  duration: number;
+  volume: number;                  // 0..1.5 base gain for BGM/SFX during non-speech intervals
+  duckVolume: number;              // 0..1.0 gain under spoken dubbed Hindi lines
+  syncOffsetSec: number;           // bgTime = origTime + syncOffsetSec
+  syncConfidence: number;          // 0..1 cross-correlation confidence
+  enabled: boolean;
 }
 
 export interface DubbingSegment extends SRTSegment {
@@ -51,6 +62,7 @@ export interface DubbingSegment extends SRTSegment {
   steps: number;
   audioBuffer?: AudioBuffer;
   audioDuration?: number;
+  synthesizedText?: string;        // exact script text synthesized for current audioBuffer
   syncStatus: SyncStatus;
   overrunSeconds?: number;
   freezeExtend?: boolean;
@@ -85,4 +97,4 @@ export interface GlobalSettings {
   autoSyncEnabled?: boolean;
 }
 
-export type ExportFormat = "wav" | "mp4";
+export type ExportFormat = "wav" | "mp4" | "srt";

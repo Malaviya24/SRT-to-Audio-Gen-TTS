@@ -8,8 +8,8 @@ import React, {
   useImperativeHandle,
   forwardRef,
 } from "react";
-import { Play, Pause, Volume2, VolumeX, Upload, Maximize2, Minimize2 } from "lucide-react";
-import { DubbingSegment } from "@/types/dubbing";
+import { Play, Pause, Volume2, VolumeX, Upload, Maximize2, Minimize2, Music2, RefreshCw } from "lucide-react";
+import { BackgroundAudioConfig, DubbingSegment } from "@/types/dubbing";
 import {
   getFreezePoints,
   getSpeedUpRanges,
@@ -30,6 +30,10 @@ interface MediaPreviewProps {
   originalVolume: number;
   onOriginalVolumeChange: (vol: number) => void;
   onAddFreezeAtTime?: (atTime: number, duration: number) => void;
+  bgAudioConfig?: BackgroundAudioConfig | null;
+  bgTimelineBuffer?: AudioBuffer | null;
+  onBgConfigChange?: (patch: Partial<BackgroundAudioConfig>) => void;
+  onBgAutoAlign?: () => void;
 }
 
 export interface MediaPreviewHandle {
@@ -59,6 +63,10 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
       originalVolume,
       onOriginalVolumeChange,
       onAddFreezeAtTime,
+      bgAudioConfig,
+      bgTimelineBuffer,
+      onBgConfigChange,
+      onBgAutoAlign,
     },
     ref
   ) => {
@@ -66,10 +74,18 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
     const audioRef = useRef<HTMLAudioElement>(null);
     const audioCtxRef = useRef<AudioContext | null>(null);
     const scheduledSourcesRef = useRef<AudioBufferSourceNode[]>([]);
+    const bgSourceRef = useRef<AudioBufferSourceNode | null>(null);
+    const bgGainRef = useRef<GainNode | null>(null);
     const [isPlaying, setIsPlaying] = useState(false);
     const [displayTime, setDisplayTime] = useState(0);
     const [duration, setDuration] = useState(0);
     const [isMuted, setIsMuted] = useState(false);
+    const isMutedRef = useRef(isMuted);
+    isMutedRef.current = isMuted;
+    const bgAudioConfigRef = useRef(bgAudioConfig);
+    bgAudioConfigRef.current = bgAudioConfig;
+    const bgTimelineBufferRef = useRef(bgTimelineBuffer);
+    bgTimelineBufferRef.current = bgTimelineBuffer;
     const [largeVideo, setLargeVideo] = useState(true);
     const [timelineFreezeSec, setTimelineFreezeSec] = useState("2.0");
     const isScrubbingRef = useRef(false);
@@ -111,6 +127,8 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
     freezePointsRef.current = freezePoints;
     const speedUpRangesRef = useRef<SpeedUpRange[]>(speedUpRanges);
     speedUpRangesRef.current = speedUpRanges;
+    const timelineChunksRef = useRef(timelineChunks);
+    timelineChunksRef.current = timelineChunks;
 
     /**
      * Compute wall-clock seconds elapsed between sourceTimeA and sourceTimeB,
@@ -137,7 +155,19 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
       []
     );
 
-    /* ── Stop all scheduled dubbed AudioBufferSourceNodes ── */
+    /* ── Stop all scheduled dubbed AudioBufferSourceNodes & UVR BG stream ── */
+    const stopBgAudio = useCallback(() => {
+      if (bgSourceRef.current) {
+        try {
+          bgSourceRef.current.stop();
+          bgSourceRef.current.disconnect();
+        } catch {
+          // Ignore if already stopped
+        }
+        bgSourceRef.current = null;
+      }
+    }, []);
+
     const stopScheduledAudio = useCallback(() => {
       for (const src of scheduledSourcesRef.current) {
         try {
@@ -149,7 +179,45 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
       }
       scheduledSourcesRef.current = [];
       activeSegAudioEndRef.current.clear();
-    }, []);
+      stopBgAudio();
+    }, [stopBgAudio]);
+
+    const startBgTrackAtSourceTime = useCallback(
+      (sourceTime: number) => {
+        stopBgAudio();
+        const bgBuf = bgTimelineBufferRef.current;
+        const cfg = bgAudioConfigRef.current;
+        if (!bgBuf || !cfg || !cfg.enabled) return;
+
+        const ctx = audioCtxRef.current ?? new AudioContext();
+        audioCtxRef.current = ctx;
+        if (ctx.state === "suspended") {
+          void ctx.resume();
+        }
+
+        const chunks = timelineChunksRef.current;
+        const outOffset =
+          chunks.length > 0
+            ? mapSourceStartToOutputTime(chunks, sourceTime)
+            : sourceTime;
+        const clampedOffset = Math.max(0, outOffset);
+        if (clampedOffset >= bgBuf.duration - 0.05) return;
+
+        const gainNode = bgGainRef.current ?? ctx.createGain();
+        if (!bgGainRef.current) {
+          gainNode.connect(ctx.destination);
+          bgGainRef.current = gainNode;
+        }
+        gainNode.gain.value = isMutedRef.current ? 0 : 1;
+
+        const bgSrc = ctx.createBufferSource();
+        bgSrc.buffer = bgBuf;
+        bgSrc.connect(gainNode);
+        bgSrc.start(ctx.currentTime, clampedOffset);
+        bgSourceRef.current = bgSrc;
+      },
+      [stopBgAudio]
+    );
 
     /* ── Just-in-time dubbed segment playback locked to mediaTime ── */
     const checkAndPlaySegmentAtTime = useCallback(
@@ -231,10 +299,28 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
         stopScheduledAudio();
         playedSegIdsRef.current.clear();
         prevTickTimeRef.current = mediaTime;
+        startBgTrackAtSourceTime(mediaTime);
         checkAndPlaySegmentAtTime(mediaTime);
       },
-      [stopScheduledAudio, checkAndPlaySegmentAtTime]
+      [stopScheduledAudio, startBgTrackAtSourceTime, checkAndPlaySegmentAtTime]
     );
+
+    useEffect(() => {
+      if (bgGainRef.current) {
+        bgGainRef.current.gain.value = isMuted ? 0 : 1;
+      }
+    }, [isMuted]);
+
+    useEffect(() => {
+      if (!isPlaying || isSinglePreviewRef.current || isFreezeHoldRef.current) return;
+      const el = isVideo ? videoRef.current : audioRef.current;
+      if (!el || el.paused) return;
+      if (bgTimelineBuffer && bgAudioConfig?.enabled) {
+        startBgTrackAtSourceTime(el.currentTime);
+      } else {
+        stopBgAudio();
+      }
+    }, [bgTimelineBuffer, bgAudioConfig?.enabled, isPlaying, isVideo, startBgTrackAtSourceTime, stopBgAudio]);
 
     /* ── Cleanup Web Audio & freeze timer on unmount ── */
     useEffect(() => {
@@ -321,6 +407,8 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
           };
           scheduledSourcesRef.current.push(source);
         }
+
+        startBgTrackAtSourceTime(seg.startTime);
 
         if (!el) return;
 
@@ -833,20 +921,127 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
         </div>
 
         {/* ── Volume mixer ── */}
-        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 pt-0.5">
-          <span className="text-[11px] text-[#8E95A5] shrink-0 sm:w-24">Original Audio</span>
-          <input
-            type="range"
-            min={0}
-            max={1}
-            step={0.01}
-            value={originalVolume}
-            onChange={(e) => onOriginalVolumeChange(Number(e.target.value))}
-            className="flex-1 h-1 accent-[#0A84FF] cursor-pointer"
-          />
-          <span className="mono text-[11px] text-[#8E95A5] w-9 text-right">
-            {Math.round(originalVolume * 100)}%
-          </span>
+        <div className="flex flex-col gap-2 pt-0.5">
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+            <span className="text-[11px] text-[#8E95A5] shrink-0 sm:w-28">
+              Original Audio
+              {bgAudioConfig?.enabled && (
+                <span className="ml-1 text-[9px] text-amber-400/90">(Keep 0% w/ UVR)</span>
+              )}
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.01}
+              value={originalVolume}
+              onChange={(e) => onOriginalVolumeChange(Number(e.target.value))}
+              className="flex-1 h-1 accent-[#0A84FF] cursor-pointer"
+            />
+            <span className="mono text-[11px] text-[#8E95A5] w-9 text-right">
+              {Math.round(originalVolume * 100)}%
+            </span>
+          </div>
+
+          {bgAudioConfig && onBgConfigChange && (
+            <div className="rounded-xl bg-[#5E5CE6]/[0.08] border border-[#5E5CE6]/30 px-3 py-2 flex flex-col gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="flex items-center gap-2 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => onBgConfigChange({ enabled: !bgAudioConfig.enabled })}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border transition-all ${bgAudioConfig.enabled
+                        ? "bg-[#5E5CE6]/30 text-[#C4B5FD] border-[#818CF8]/60"
+                        : "bg-white/[0.04] text-[#8E95A5] border-white/[0.1]"
+                      }`}
+                  >
+                    <Music2 size={10} />
+                    UVR BG: {bgAudioConfig.enabled ? "ON" : "OFF"}
+                  </button>
+                  <span className="text-[#C4B5FD] truncate max-w-[160px]" title={bgAudioConfig.fileName}>
+                    {bgAudioConfig.fileName}
+                  </span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${bgAudioConfig.syncConfidence >= 0.55
+                        ? "bg-emerald-950/70 text-emerald-300 border border-emerald-600/40"
+                        : "bg-amber-950/70 text-amber-300 border border-amber-600/40"
+                      }`}
+                    title="Acoustic cross-correlation match confidence between UVR background & original media"
+                  >
+                    Match {Math.round(bgAudioConfig.syncConfidence * 100)}% ·{" "}
+                    {bgAudioConfig.syncOffsetSec >= 0 ? "+" : ""}
+                    {Math.round(bgAudioConfig.syncOffsetSec * 1000)}ms
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <label className="text-[10px] text-[#8E95A5] flex items-center gap-1">
+                    Offset (s)
+                    <input
+                      type="number"
+                      step={0.02}
+                      min={-5}
+                      max={5}
+                      value={bgAudioConfig.syncOffsetSec}
+                      onChange={(e) =>
+                        onBgConfigChange({
+                          syncOffsetSec: Number(e.target.value) || 0,
+                        })
+                      }
+                      className="w-16 bg-black/30 border border-white/[0.12] rounded px-1.5 py-0.5 text-[10px] mono text-[#F5F5F7] outline-none focus:border-[#818CF8]"
+                    />
+                  </label>
+                  {onBgAutoAlign && (
+                    <button
+                      type="button"
+                      onClick={onBgAutoAlign}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#5E5CE6]/25 hover:bg-[#5E5CE6]/40 text-[#E0E7FF] border border-[#818CF8]/40 text-[10px] font-medium transition-colors"
+                      title="Re-run acoustic waveform alignment against original track"
+                    >
+                      <RefreshCw size={10} />
+                      Re-Match
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="flex items-center gap-2">
+                  <span className="text-[10px] text-[#B0B7C6] w-24 shrink-0">Music &amp; SFX</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1.4}
+                    step={0.02}
+                    value={bgAudioConfig.volume}
+                    onChange={(e) => onBgConfigChange({ volume: Number(e.target.value) })}
+                    className="flex-1 h-1 accent-[#818CF8] cursor-pointer"
+                  />
+                  <span className="mono text-[10px] text-[#C4B5FD] w-8 text-right">
+                    {Math.round(bgAudioConfig.volume * 100)}%
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <span className="text-[10px] text-[#B0B7C6] w-24 shrink-0" title="Automatic volume dip while Hindi narration speaks">
+                    Under Voice
+                  </span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1.0}
+                    step={0.02}
+                    value={bgAudioConfig.duckVolume}
+                    onChange={(e) => onBgConfigChange({ duckVolume: Number(e.target.value) })}
+                    className="flex-1 h-1 accent-[#30D158] cursor-pointer"
+                  />
+                  <span className="mono text-[10px] text-emerald-300 w-8 text-right">
+                    {Math.round(bgAudioConfig.duckVolume * 100)}%
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     );

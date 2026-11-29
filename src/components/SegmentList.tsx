@@ -33,6 +33,8 @@ interface SegmentListProps {
   onSnapToOriginal: (id: number) => void;
   onDeleteSegment: (id: number) => void;
   onToggleShowOriginalForSegment: (id: number) => void;
+  onPushLastSentenceNext?: (id: number) => void;
+  onPullFirstSentenceNext?: (id: number) => void;
   searchHighlightId: number | null;
 }
 
@@ -58,6 +60,8 @@ export default function SegmentList({
   onSnapToOriginal,
   onDeleteSegment,
   onToggleShowOriginalForSegment,
+  onPushLastSentenceNext,
+  onPullFirstSentenceNext,
   searchHighlightId,
 }: SegmentListProps) {
   // Keep a ref per segment id → DOM element
@@ -154,6 +158,9 @@ export default function SegmentList({
               onSnapToOriginal={onSnapToOriginal}
               onDelete={onDeleteSegment}
               onToggleShowOriginal={onToggleShowOriginalForSegment}
+              hasNext={index < segments.length - 1}
+              onPushLastSentenceNext={onPushLastSentenceNext}
+              onPullFirstSentenceNext={onPullFirstSentenceNext}
             />
           </div>
         );

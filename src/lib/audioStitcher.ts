@@ -1,10 +1,20 @@
-import type { DubbingSegment } from "@/types/dubbing";
+import type { BackgroundAudioConfig, DubbingSegment } from "@/types/dubbing";
 import {
   getFreezePoints,
   getSpeedUpRanges,
   buildTimelineChunks,
   mapSourceStartToOutputTime,
 } from "@/lib/syncEngine";
+import {
+  audioBufferToStereoPCM,
+  renderTimelineBackgroundTrack,
+} from "@/lib/bgAudioProcessor";
+
+function softLimitSample(v: number): number {
+  const abs = Math.abs(v);
+  if (abs <= 0.92) return v;
+  return Math.sign(v) * (0.92 + 0.08 * Math.tanh((abs - 0.92) / 0.25));
+}
 
 function encodeWav16BitPCM(audioBuffer: AudioBuffer): ArrayBuffer {
   const numChannels = audioBuffer.numberOfChannels;
@@ -59,12 +69,14 @@ function encodeWav16BitPCM(audioBuffer: AudioBuffer): ArrayBuffer {
 }
 
 /**
- * Stitch all segment AudioBuffers onto a frame-exact exported timeline as 16-bit PCM WAV.
+ * Stitch all segment AudioBuffers (plus optional timeline-synced UVR background track)
+ * onto a frame-exact exported timeline as 16-bit PCM WAV.
  */
 export async function stitchAudio(
   segments: DubbingSegment[],
   totalDuration: number,
-  sampleRate = 44100
+  sampleRate = 44100,
+  bgAudio?: { buffer: AudioBuffer; config: BackgroundAudioConfig }
 ): Promise<ArrayBuffer> {
   const freezePoints = getFreezePoints(segments);
   const speedUpRanges = getSpeedUpRanges(segments);
@@ -107,5 +119,28 @@ export async function stitchAudio(
   }
 
   const rendered = await offlineCtx.startRendering();
+
+  if (bgAudio && bgAudio.config.enabled) {
+    const bgChunks =
+      chunks.length > 0
+        ? chunks
+        : buildTimelineChunks([], [], sourceSpan);
+    const bgPCM = renderTimelineBackgroundTrack(
+      audioBufferToStereoPCM(bgAudio.buffer),
+      bgChunks,
+      renderDuration,
+      segments,
+      bgAudio.config,
+      sampleRate
+    );
+    const outL = rendered.getChannelData(0);
+    const outR = rendered.getChannelData(1);
+    const mixLen = Math.min(outL.length, bgPCM.left.length);
+    for (let i = 0; i < mixLen; i++) {
+      outL[i] = softLimitSample(outL[i] + bgPCM.left[i]);
+      outR[i] = softLimitSample(outR[i] + bgPCM.right[i]);
+    }
+  }
+
   return encodeWav16BitPCM(rendered);
 }

@@ -160,6 +160,9 @@ interface SegmentRowProps {
   onSnapToOriginal: (id: number) => void;
   onDelete: (id: number) => void;
   onToggleShowOriginal: (id: number) => void;
+  hasNext?: boolean;
+  onPushLastSentenceNext?: (id: number) => void;
+  onPullFirstSentenceNext?: (id: number) => void;
 }
 
 const SegmentRow = React.memo(function SegmentRow({
@@ -188,6 +191,9 @@ const SegmentRow = React.memo(function SegmentRow({
   onSnapToOriginal,
   onDelete,
   onToggleShowOriginal,
+  hasNext = false,
+  onPushLastSentenceNext,
+  onPullFirstSentenceNext,
 }: SegmentRowProps) {
   const [expanded, setExpanded] = useState(true);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -196,6 +202,9 @@ const SegmentRow = React.memo(function SegmentRow({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const isGenerating = segment.syncStatus === "generating";
+  const isScriptModified =
+    segment.synthesizedText !== undefined &&
+    segment.text.trim() !== segment.synthesizedText.trim();
   const duration = segment.endTime - segment.startTime;
 
   // voice/speed label
@@ -641,23 +650,86 @@ const SegmentRow = React.memo(function SegmentRow({
           )}
 
           {/* editable text area */}
-          <textarea
-            ref={textareaRef}
+          <div
             className={[
-              "w-full bg-transparent border-none outline-none resize-none",
-              "text-[#E8EAF0] text-[13px] leading-relaxed pl-2 sm:pl-7 pr-2",
-              "placeholder-[#8892A4]/40 min-h-[48px]",
-              isGenerating ? "opacity-50 cursor-not-allowed" : "",
+              "rounded-lg transition-colors",
+              isScriptModified
+                ? "border border-amber-500/45 bg-amber-950/15 py-1.5 px-2 ml-1 sm:ml-6"
+                : "",
             ]
               .filter(Boolean)
               .join(" ")}
-            value={segment.text}
-            onChange={handleTextChange}
-            disabled={isGenerating}
-            placeholder="Enter translated text…"
-            rows={1}
-            spellCheck={false}
-          />
+          >
+            <textarea
+              ref={textareaRef}
+              className={[
+                "w-full bg-transparent border-none outline-none resize-none",
+                "text-[#E8EAF0] text-[13px] leading-relaxed pr-2",
+                isScriptModified ? "pl-1" : "pl-2 sm:pl-7",
+                "placeholder-[#8892A4]/40 min-h-[44px]",
+                isGenerating ? "opacity-50 cursor-not-allowed" : "",
+              ]
+                .filter(Boolean)
+                .join(" ")}
+              value={segment.text}
+              onChange={handleTextChange}
+              disabled={isGenerating}
+              placeholder="Enter translated Hindi/script text…"
+              rows={1}
+              spellCheck={false}
+            />
+
+            {(isScriptModified || (hasNext && (onPushLastSentenceNext || onPullFirstSentenceNext))) && (
+              <div
+                className={[
+                  "flex flex-wrap items-center gap-1.5 mt-1 pt-1 border-t border-white/[0.05]",
+                  isScriptModified ? "px-1" : "pl-2 sm:pl-7 pr-2",
+                ].join(" ")}
+              >
+                {isScriptModified && (
+                  <>
+                    <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-900/50 text-amber-300 border border-amber-600/40">
+                      Script Modified
+                    </span>
+                    <button
+                      type="button"
+                      disabled={isGenerating}
+                      onClick={() => onRegenerate(segment.id)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-600/80 hover:bg-amber-500 text-white transition-colors disabled:opacity-40"
+                      title="Regenerate TTS voice for this edited Hindi line"
+                    >
+                      <RefreshCw size={10} />
+                      Regenerate Line
+                    </button>
+                  </>
+                )}
+
+                {hasNext && onPushLastSentenceNext && segment.text.trim().length > 0 && (
+                  <button
+                    type="button"
+                    disabled={isGenerating}
+                    onClick={() => onPushLastSentenceNext(segment.id)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] text-[#8E95A5] hover:text-white bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.07] transition-colors disabled:opacity-40"
+                    title="Move last Hindi sentence/clause down to Next segment (reduces overrun here)"
+                  >
+                    ↓ Push Last → Next
+                  </button>
+                )}
+
+                {hasNext && onPullFirstSentenceNext && (
+                  <button
+                    type="button"
+                    disabled={isGenerating}
+                    onClick={() => onPullFirstSentenceNext(segment.id)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] text-[#8E95A5] hover:text-white bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.07] transition-colors disabled:opacity-40"
+                    title="Pull first Hindi sentence/clause up from Next segment (fills short line)"
+                  >
+                    ↑ Pull Next First ←
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>

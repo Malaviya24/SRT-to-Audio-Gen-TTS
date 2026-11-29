@@ -1,18 +1,22 @@
 "use client";
 import React, { useRef, useState } from "react";
-import { Upload, Download, ChevronDown, Mic2, Volume2, Zap } from "lucide-react";
+import { Upload, Download, ChevronDown, Mic2, Volume2, Zap, Music2, X, FileText } from "lucide-react";
 import { GlobalSettings, ExportFormat } from "@/types/dubbing";
 
 interface TopBarProps {
   onMediaUpload: (file: File) => void;
   onTranslatedSRTUpload: (content: string) => void;
   onOriginalSRTUpload: (content: string) => void;
+  onBackgroundAudioUpload?: (file: File) => void;
+  onClearBackgroundAudio?: () => void;
+  bgAudioName?: string;
   settings: GlobalSettings;
   onSettingsChange: (s: Partial<GlobalSettings>) => void;
   onOpenVoiceSamples: () => void;
   onExport: (format: ExportFormat) => void;
   hasMedia: boolean;
   hasVideo: boolean;
+  hasSegments?: boolean;
   isExporting: boolean;
 }
 
@@ -38,17 +42,22 @@ export default function TopBar({
   onMediaUpload,
   onTranslatedSRTUpload,
   onOriginalSRTUpload,
+  onBackgroundAudioUpload,
+  onClearBackgroundAudio,
+  bgAudioName,
   settings,
   onSettingsChange,
   onOpenVoiceSamples,
   onExport,
   hasMedia,
   hasVideo,
+  hasSegments = false,
   isExporting,
 }: TopBarProps) {
   const mediaInputRef = useRef<HTMLInputElement>(null);
   const translatedSRTInputRef = useRef<HTMLInputElement>(null);
   const originalSRTInputRef = useRef<HTMLInputElement>(null);
+  const bgAudioInputRef = useRef<HTMLInputElement>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const exportDropdownRef = useRef<HTMLDivElement>(null);
 
@@ -56,6 +65,12 @@ export default function TopBar({
   const handleMediaChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) onMediaUpload(file);
+    e.target.value = "";
+  };
+
+  const handleBgAudioChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file && onBackgroundAudioUpload) onBackgroundAudioUpload(file);
     e.target.value = "";
   };
 
@@ -152,10 +167,58 @@ export default function TopBar({
           className="hidden"
           onChange={handleOriginalSRTChange}
         />
+        <input
+          ref={bgAudioInputRef}
+          type="file"
+          accept="audio/*,.wav,.mp3,.flac,.m4a,.aac,.ogg"
+          className="hidden"
+          onChange={handleBgAudioChange}
+        />
 
         <UploadPill label="Media" onClick={() => mediaInputRef.current?.click()} />
         <UploadPill label="Translated .srt" onClick={() => translatedSRTInputRef.current?.click()} />
         <UploadPill label="Original .srt" onClick={() => originalSRTInputRef.current?.click()} />
+        {onBackgroundAudioUpload && (
+          bgAudioName ? (
+            <div
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-[#5E5CE6]/20 text-[#BFDBFE] border border-[#5E5CE6]/50 whitespace-nowrap"
+              title={`UVR No-Vocal Background: ${bgAudioName}`}
+            >
+              <Music2 size={12} className="text-[#818CF8] shrink-0" />
+              <button
+                type="button"
+                onClick={() => bgAudioInputRef.current?.click()}
+                className="max-w-[115px] truncate hover:text-white transition-colors"
+                title="Replace UVR Background Audio"
+              >
+                {bgAudioName}
+              </button>
+              {onClearBackgroundAudio && (
+                <button
+                  type="button"
+                  onClick={onClearBackgroundAudio}
+                  className="text-white/60 hover:text-white ml-0.5"
+                  title="Remove Background Audio"
+                >
+                  <X size={11} />
+                </button>
+              )}
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => bgAudioInputRef.current?.click()}
+              className="apple-btn flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium
+                         text-[#C4B5FD] border border-[#5E5CE6]/35
+                         bg-[#5E5CE6]/10 hover:bg-[#5E5CE6]/20 hover:border-[#818CF8]/70 hover:text-white
+                         whitespace-nowrap"
+              title="Upload UVR No-Vocal Background Audio (BGM + SFX without vocals)"
+            >
+              <Music2 size={12} className="text-[#818CF8]" />
+              BG Audio (UVR)
+            </button>
+          )
+        )}
       </div>
 
       {/* ── Right: settings + export ── */}
@@ -253,7 +316,7 @@ export default function TopBar({
         <div className="relative" ref={exportDropdownRef}>
           <button
             onClick={() => setExportOpen((o) => !o)}
-            disabled={!hasMedia || isExporting}
+            disabled={(!hasMedia && !hasSegments) || isExporting}
             className="apple-btn flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold
                        bg-gradient-to-b from-[#2E94FF] to-[#0A84FF] text-white
                        shadow-[0_2px_12px_rgba(10,132,255,0.35),inset_0_1px_0_rgba(255,255,255,0.25)]
@@ -273,12 +336,14 @@ export default function TopBar({
 
           {exportOpen && (
             <div
-              className="animate-apple-slide apple-modal absolute right-0 top-full mt-2 rounded-xl overflow-hidden z-50 min-w-[230px] p-1"
+              className="animate-apple-slide apple-modal absolute right-0 top-full mt-2 rounded-xl overflow-hidden z-50 min-w-[240px] p-1"
             >
               <button
-                onClick={() => handleExport("wav")}
+                onClick={() => hasMedia && handleExport("wav")}
+                disabled={!hasMedia}
                 className="apple-btn w-full text-left px-3 py-2 rounded-lg text-xs text-[#F5F5F7]
-                           hover:bg-[#0A84FF]/20 flex items-center gap-2"
+                           hover:bg-[#0A84FF]/20 flex items-center gap-2
+                           disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <Download size={12} className="text-[#0A84FF]" />
                 Download Synced Audio (.wav)
@@ -296,6 +361,17 @@ export default function TopBar({
                 {!hasVideo && (
                   <span className="ml-auto text-[10px] text-[#8E95A5]">(video only)</span>
                 )}
+              </button>
+              <div className="my-1 border-t border-white/[0.08]" />
+              <button
+                onClick={() => hasSegments && handleExport("srt")}
+                disabled={!hasSegments}
+                className="apple-btn w-full text-left px-3 py-2 rounded-lg text-xs text-[#F5F5F7]
+                           hover:bg-[#0A84FF]/20 flex items-center gap-2
+                           disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <FileText size={12} className="text-[#30D158]" />
+                Export Edited Script (.srt)
               </button>
             </div>
           )}
