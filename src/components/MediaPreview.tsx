@@ -64,13 +64,14 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
     const [isMuted, setIsMuted] = useState(false);
     const [largeVideo, setLargeVideo] = useState(true);
     const [timelineFreezeSec, setTimelineFreezeSec] = useState("2.0");
-    const lastNonZeroVolRef = useRef(0.12);
     const isScrubbingRef = useRef(false);
     const lastEmittedTimeRef = useRef<number>(0);
     const playedSegIdsRef = useRef<Set<number>>(new Set());
     const activeSegAudioEndRef = useRef<Map<number, number>>(new Map()); // segId -> ctx.currentTime when audio ends
     const rafIdRef = useRef<number | null>(null);
     const ignoreSeekResetRef = useRef(false);
+    const segmentsRef = useRef<DubbingSegment[]>(segments);
+    segmentsRef.current = segments;
     const [freezeZoomInfo, setFreezeZoomInfo] = useState<{ duration: number } | null>(null);
     const isFreezeHoldRef = useRef(false);
     const resumingFromFreezeRef = useRef(false);
@@ -282,10 +283,7 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
       lastEmittedTimeRef.current = el.currentTime;
       setDisplayTime(el.currentTime);
       onTimeUpdate(el.currentTime);
-      if (!el.paused) {
-        checkAndPlaySegmentAtTime(el.currentTime);
-      }
-    }, [isVideo, onTimeUpdate, checkAndPlaySegmentAtTime]);
+    }, [isVideo, onTimeUpdate]);
 
     const handleDurationChange = useCallback(() => {
       const el = isVideo ? videoRef.current : audioRef.current;
@@ -324,7 +322,15 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
         clearTimeout(freezeTimerRef.current);
         freezeTimerRef.current = null;
       }
+      if (previewStopTimerRef.current) {
+        clearTimeout(previewStopTimerRef.current);
+        previewStopTimerRef.current = null;
+      }
       isFreezeHoldRef.current = false;
+      resumingFromFreezeRef.current = false;
+      isSinglePreviewRef.current = false;
+      singlePreviewSegIdRef.current = null;
+      singlePreviewHasEndFreezeRef.current = false;
       setFreezeZoomInfo(null);
       triggeredFreezeIdsRef.current.clear();
       setIsPlaying(false);
@@ -340,7 +346,15 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
         clearTimeout(freezeTimerRef.current);
         freezeTimerRef.current = null;
       }
+      if (previewStopTimerRef.current) {
+        clearTimeout(previewStopTimerRef.current);
+        previewStopTimerRef.current = null;
+      }
       isFreezeHoldRef.current = false;
+      resumingFromFreezeRef.current = false;
+      isSinglePreviewRef.current = false;
+      singlePreviewSegIdRef.current = null;
+      singlePreviewHasEndFreezeRef.current = false;
       setFreezeZoomInfo(null);
       triggeredFreezeIdsRef.current.clear();
       stopScheduledAudio();
@@ -377,6 +391,10 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
         stopScheduledAudio();
         el.pause();
       } else {
+        isSinglePreviewRef.current = false;
+        singlePreviewSegIdRef.current = null;
+        singlePreviewHasEndFreezeRef.current = false;
+        resumingFromFreezeRef.current = false;
         const ctx = audioCtxRef.current ?? new AudioContext();
         audioCtxRef.current = ctx;
         if (ctx.state === "suspended") {
@@ -474,7 +492,7 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
         setDisplayTime(nowTime);
 
         if (isVideo && !isFreezeHoldRef.current && !el.paused) {
-          const freezePoints = getFreezePoints(segments);
+          const freezePoints = getFreezePoints(segmentsRef.current);
           let frozeThisTick = false;
 
           for (const fp of freezePoints) {
@@ -554,7 +572,7 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
           rafIdRef.current = null;
         }
       };
-    }, [isPlaying, isVideo, segments, checkAndPlaySegmentAtTime, stopScheduledAudio]);
+    }, [isPlaying, isVideo, checkAndPlaySegmentAtTime, stopScheduledAudio]);
 
     /* ── No media placeholder ── */
     if (!mediaURL) {
@@ -713,43 +731,13 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
         {/* ── Volume mixer ── */}
         <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 pt-0.5">
           <span className="text-[11px] text-[#8892A4] shrink-0 sm:w-24">Original Audio</span>
-          <button
-            onClick={() => {
-              if (originalVolume > 0) {
-                lastNonZeroVolRef.current = originalVolume;
-                onOriginalVolumeChange(0);
-              } else {
-                onOriginalVolumeChange(lastNonZeroVolRef.current || 0.12);
-              }
-            }}
-            className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium border transition-colors shrink-0 ${
-              originalVolume === 0
-                ? "bg-[#0B0C10] text-[#8892A4] border-[#1E222D] hover:text-[#E8EAF0]"
-                : "bg-[#3B5998]/25 text-[#A8B2C4] border-[#3B5998]/50 hover:text-white"
-            }`}
-            title={originalVolume === 0 ? "Play original audio" : "Stop original audio"}
-          >
-            {originalVolume === 0 ? (
-              <>
-                <Play size={10} /> Stopped
-              </>
-            ) : (
-              <>
-                <Pause size={10} /> Stop
-              </>
-            )}
-          </button>
           <input
             type="range"
             min={0}
             max={1}
             step={0.01}
             value={originalVolume}
-            onChange={(e) => {
-              const v = Number(e.target.value);
-              if (v > 0) lastNonZeroVolRef.current = v;
-              onOriginalVolumeChange(v);
-            }}
+            onChange={(e) => onOriginalVolumeChange(Number(e.target.value))}
             className="flex-1 h-1 accent-[#3B5998] cursor-pointer"
             style={{ accentColor: "#3B5998" }}
           />
