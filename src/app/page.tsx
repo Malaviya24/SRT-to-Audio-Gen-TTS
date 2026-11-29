@@ -28,6 +28,7 @@ import {
   computeShortSpeedFactor,
 } from "@/lib/syncEngine";
 import { stitchAudio } from "@/lib/audioStitcher";
+import { muxVideoWithAudio } from "@/lib/videoMuxer";
 
 // Types
 import type { DubbingSegment, GlobalSettings, ExportFormat } from "@/types/dubbing";
@@ -696,7 +697,6 @@ export default function Home() {
         } else if (format === "mp4" && mediaFile) {
           setExportProgress(12);
           setExportStage("Initializing FFmpeg.wasm...");
-          const { muxVideoWithAudio } = await import("@/lib/videoMuxer");
           const freezePoints = getFreezePoints(segments);
           const speedUpRanges = getSpeedUpRanges(segments);
           const totalFreezeSec = freezePoints.reduce((acc, fp) => acc + fp.duration, 0);

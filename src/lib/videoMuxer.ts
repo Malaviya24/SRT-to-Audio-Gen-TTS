@@ -14,20 +14,23 @@ export async function loadFFmpeg(): Promise<FFmpeg> {
 
   const ffmpeg = new FFmpeg();
 
-  // Try local /ffmpeg first, then fallback to CDN for environments like Android WebView
+  // Try local /ffmpeg first, then fallback to CDN for environments like Android WebView or Vercel
   try {
     const origin = typeof window !== "undefined" && window.location.origin ? window.location.origin : "";
     const localBase = `${origin}/ffmpeg`;
     await ffmpeg.load({
       coreURL: await toBlobURL(`${localBase}/ffmpeg-core.js`, "text/javascript"),
       wasmURL: await toBlobURL(`${localBase}/ffmpeg-core.wasm`, "application/wasm"),
+      classWorkerURL: await toBlobURL(`${localBase}/ffmpeg-worker.js`, "text/javascript"),
     });
   } catch (localErr) {
     console.warn("[FFmpeg] Local load failed, falling back to CDN:", localErr);
-    const cdnBase = "https://unpkg.com/@ffmpeg/core@0.12.10/dist/umd";
+    const cdnCore = "https://unpkg.com/@ffmpeg/core@0.12.10/dist/umd";
+    const cdnWorker = "https://unpkg.com/@ffmpeg/ffmpeg@0.12.15/dist/umd/814.ffmpeg.js";
     await ffmpeg.load({
-      coreURL: await toBlobURL(`${cdnBase}/ffmpeg-core.js`, "text/javascript"),
-      wasmURL: await toBlobURL(`${cdnBase}/ffmpeg-core.wasm`, "application/wasm"),
+      coreURL: await toBlobURL(`${cdnCore}/ffmpeg-core.js`, "text/javascript"),
+      wasmURL: await toBlobURL(`${cdnCore}/ffmpeg-core.wasm`, "application/wasm"),
+      classWorkerURL: await toBlobURL(cdnWorker, "text/javascript"),
     });
   }
 
