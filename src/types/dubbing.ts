@@ -36,6 +36,7 @@ export interface AudioWaveformAnalysis {
   origActiveSpeechDur?: number;    // voiced duration excluding internal pauses
   origLeadingSilence?: number;     // silent intro before voice starts
   origSilenceAfter?: number;       // trailing silence after voice ends
+  origInternalPauses?: number[];   // internal silence midpoints suitable for distributed freezes
   origAvgRMS?: number;             // average vocal energy
   dubStartOffset?: number;         // offset within segment before dubbed speech starts (sec)
   autoDecision?: "fit" | "speedup" | "freeze";
@@ -54,6 +55,7 @@ export interface DubbingSegment extends SRTSegment {
   overrunSeconds?: number;
   freezeExtend?: boolean;
   shortSpeedUp?: boolean;
+  manualVideoSpeed?: number;       // manual per-segment video playback rate override
   manualFreezes?: ManualFreeze[];
   waveformAnalysis?: AudioWaveformAnalysis;
   selected: boolean;

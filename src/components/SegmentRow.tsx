@@ -154,6 +154,7 @@ interface SegmentRowProps {
   onAutoFit: (id: number) => void;
   onToggleFreezeExtend: (id: number) => void;
   onToggleShortSpeedUp: (id: number) => void;
+  onManualVideoSpeedChange?: (id: number, speed: number | undefined) => void;
   onAddManualFreeze: (id: number, atTime: number, duration: number) => void;
   onRemoveManualFreeze: (id: number, freezeId: string) => void;
   onSnapToOriginal: (id: number) => void;
@@ -181,6 +182,7 @@ const SegmentRow = React.memo(function SegmentRow({
   onAutoFit,
   onToggleFreezeExtend,
   onToggleShortSpeedUp,
+  onManualVideoSpeedChange,
   onAddManualFreeze,
   onRemoveManualFreeze,
   onSnapToOriginal,
@@ -332,6 +334,17 @@ const SegmentRow = React.memo(function SegmentRow({
           );
         })()}
 
+        {/* 1-click Fit TTS speed button on OVERRUN lines */}
+        {segment.syncStatus === "overrun" && !isGenerating && (
+          <button
+            onClick={() => onAutoFit(segment.id)}
+            className="apple-btn text-[10px] font-semibold px-2 py-0.5 rounded-full border bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/40 flex-shrink-0"
+            title="Auto-fit TTS voice speed (up to 1.35×) to shrink or remove this overrun"
+          >
+            🎯 Fit TTS
+          </button>
+        )}
+
         {/* Freeze & Zoom Video button (available on every segment) */}
         {(() => {
           const manualSum = (segment.manualFreezes ?? []).reduce(
@@ -388,16 +401,41 @@ const SegmentRow = React.memo(function SegmentRow({
               onSpeedChange(segment.id, val === "auto" ? "auto" : Number(val));
             }}
             className="bg-[#0B0C10] text-[#A8B2C4] border border-[#1E222D] rounded px-1.5 py-0.5 text-[11px] focus:outline-none focus:border-[#3B5998] cursor-pointer hover:text-[#E8EAF0]"
-            title="Speed for this segment"
+            title="TTS voice speed for this segment"
           >
-            <option value="auto">Auto</option>
-            <option value="0.85">0.85×</option>
-            <option value="0.95">0.95×</option>
-            <option value="1">1.0×</option>
-            <option value="1.1">1.1×</option>
-            <option value="1.2">1.2×</option>
-            <option value="1.35">1.35×</option>
+            <option value="auto">TTS: Auto</option>
+            <option value="0.85">TTS: 0.85×</option>
+            <option value="0.95">TTS: 0.95×</option>
+            <option value="1">TTS: 1.0×</option>
+            <option value="1.1">TTS: 1.1×</option>
+            <option value="1.2">TTS: 1.2×</option>
+            <option value="1.35">TTS: 1.35×</option>
           </select>
+
+          {onManualVideoSpeedChange && (
+            <select
+              value={segment.manualVideoSpeed === undefined ? "auto" : String(segment.manualVideoSpeed)}
+              onChange={(e) => {
+                const val = e.target.value;
+                onManualVideoSpeedChange(segment.id, val === "auto" ? undefined : Number(val));
+              }}
+              className={`bg-[#0B0C10] border rounded px-1.5 py-0.5 text-[11px] focus:outline-none focus:border-[#3B5998] cursor-pointer ${
+                segment.manualVideoSpeed !== undefined && Math.abs(segment.manualVideoSpeed - 1.0) >= 0.03
+                  ? "text-emerald-300 border-emerald-500/40"
+                  : "text-[#A8B2C4] border-[#1E222D] hover:text-[#E8EAF0]"
+              }`}
+              title="Manual video speed override for this segment (increase speed or stretch slow-mo)"
+            >
+              <option value="auto">Vid: Auto</option>
+              <option value="0.75">Vid: 0.75×</option>
+              <option value="0.85">Vid: 0.85×</option>
+              <option value="1">Vid: 1.0×</option>
+              <option value="1.15">Vid: 1.15×</option>
+              <option value="1.25">Vid: 1.25×</option>
+              <option value="1.5">Vid: 1.5×</option>
+              <option value="2">Vid: 2.0×</option>
+            </select>
+          )}
         </div>
 
         {/* right side controls */}
@@ -497,13 +535,15 @@ const SegmentRow = React.memo(function SegmentRow({
           return (
             <div className="animate-apple-slide mt-2.5 ml-2 sm:ml-6 rounded-xl px-3.5 py-2.5 text-[11px] bg-[#5AC8FA]/[0.07] border border-[#5AC8FA]/25 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-cyan-200 font-mono">
+                <div className="flex flex-wrap items-center gap-2 text-cyan-200 font-mono">
                   <span>Needed: {totalNeeded.toFixed(1)}s</span>
                   <span className="text-[#8892A4]">·</span>
                   <span>Manual: {manualSum.toFixed(1)}s</span>
                   <span className="text-[#8892A4]">·</span>
                   <span className={remainingAtEnd > 0 ? "text-amber-300" : "text-emerald-300"}>
-                    Auto at end: {remainingAtEnd.toFixed(1)}s
+                    {manuals.length === 0 && remainingAtEnd > 2.4 && duration >= 5.0
+                      ? `Smart split: ${Math.min(3, Math.ceil(remainingAtEnd / 2.1))} holds (~${(remainingAtEnd / Math.min(3, Math.ceil(remainingAtEnd / 2.1))).toFixed(1)}s ea)`
+                      : `Auto at end: ${remainingAtEnd.toFixed(1)}s`}
                   </span>
                 </div>
 

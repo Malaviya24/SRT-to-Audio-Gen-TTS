@@ -170,7 +170,12 @@ export function computeSyncStatus(
     return seg;
   }
 
-  const available = Math.max(0.05, seg.endTime - seg.startTime);
+  const rawAvailable = Math.max(0.05, seg.endTime - seg.startTime);
+  const hasManualVideo =
+    seg.manualVideoSpeed !== undefined && Math.abs(seg.manualVideoSpeed - 1.0) >= 0.03;
+  const available = hasManualVideo
+    ? rawAvailable / Math.max(0.5, Math.min(3.5, seg.manualVideoSpeed!))
+    : rawAvailable;
   const actual = seg.audioDuration;
   const wa: AudioWaveformAnalysis = { ...seg.waveformAnalysis };
 
@@ -180,7 +185,7 @@ export function computeSyncStatus(
   const origLead = wa.origLeadingSilence ?? 0;
   const maxSafeLead = Math.max(0, available - actual - 0.1);
   const safeDubOffset =
-    origLead >= 0.25 && maxSafeLead >= 0.25
+    !hasManualVideo && origLead >= 0.25 && maxSafeLead >= 0.25
       ? Number(Math.min(origLead, maxSafeLead, 0.75).toFixed(2))
       : 0;
 
@@ -190,7 +195,9 @@ export function computeSyncStatus(
     wa.autoDecision = "freeze";
     wa.autoFreezeDuration = overrunSec;
     wa.autoSpeedFactor = undefined;
-    wa.speedZones = undefined;
+    wa.speedZones = hasManualVideo
+      ? [{ startTime: seg.startTime, endTime: seg.endTime, speedFactor: seg.manualVideoSpeed!, zone: "uniform" }]
+      : undefined;
 
     return {
       ...seg,
@@ -198,6 +205,29 @@ export function computeSyncStatus(
       overrunSeconds: overrunSec,
       freezeExtend: autoSyncEnabled ? true : seg.freezeExtend,
       shortSpeedUp: autoSyncEnabled ? false : seg.shortSpeedUp,
+      waveformAnalysis: wa,
+    };
+  }
+
+  if (hasManualVideo) {
+    wa.dubStartOffset = 0;
+    wa.autoDecision = "speedup";
+    wa.autoSpeedFactor = seg.manualVideoSpeed;
+    wa.autoFreezeDuration = undefined;
+    wa.speedZones = [
+      {
+        startTime: seg.startTime,
+        endTime: seg.endTime,
+        speedFactor: seg.manualVideoSpeed!,
+        zone: "uniform",
+      },
+    ];
+    return {
+      ...seg,
+      syncStatus: "fit",
+      overrunSeconds: undefined,
+      freezeExtend: autoSyncEnabled ? false : seg.freezeExtend,
+      shortSpeedUp: false,
       waveformAnalysis: wa,
     };
   }
@@ -308,15 +338,21 @@ export function computeNeededFreezeSeconds(
   if (seg.audioDuration === undefined || !Number.isFinite(seg.audioDuration)) {
     return 0;
   }
-  const available = Math.max(0.05, seg.endTime - seg.startTime);
+  const rawAvail = Math.max(0.05, seg.endTime - seg.startTime);
+  const avail =
+    seg.manualVideoSpeed !== undefined && Math.abs(seg.manualVideoSpeed - 1.0) >= 0.03
+      ? rawAvail / Math.max(0.5, Math.min(3.5, seg.manualVideoSpeed))
+      : rawAvail;
   const actual = seg.audioDuration;
-  const overrun = actual - available;
+  const overrun = actual - avail;
   if (overrun <= 0.04) return 0;
   return Number(overrun.toFixed(2));
 }
 
 /**
  * Collect ordered freeze-and-zoom points from segments with freezeExtend enabled.
+ * For large overruns (> 2.4s) without manual freezes, distributes pause breaks across
+ * original waveform pauses so the video doesn't freeze rigidly on a single end frame.
  */
 export function getFreezePoints(segments: DubbingSegment[]): FreezePoint[] {
   const points: FreezePoint[] = [];
@@ -345,13 +381,54 @@ export function getFreezePoints(segments: DubbingSegment[]): FreezePoint[] {
     });
 
     const remainingEnd = Number(Math.max(0, totalNeeded - manualSum).toFixed(2));
+    const segSpan = s.endTime - s.startTime;
+
     if (remainingEnd > 0.05) {
-      points.push({
-        key: `${s.id}-end`,
-        segmentId: s.id,
-        atTime: s.endTime,
-        duration: remainingEnd,
-      });
+      if (manuals.length === 0 && remainingEnd > 2.4 && segSpan >= 5.0) {
+        // Distribute freeze smoothly across detected waveform pauses (max ~2.1s per hold)
+        const targetCount = Math.min(3, Math.ceil(remainingEnd / 2.1));
+        const maxInternal = targetCount - 1;
+        let anchors = (s.waveformAnalysis?.origInternalPauses ?? []).slice(0, maxInternal);
+        if (anchors.length === 0 && maxInternal > 0) {
+          // Graceful mid-scene beats if original audio had continuous stream
+          anchors =
+            maxInternal === 1
+              ? [Number((s.startTime + segSpan * 0.55).toFixed(2))]
+              : [
+                  Number((s.startTime + segSpan * 0.38).toFixed(2)),
+                  Number((s.startTime + segSpan * 0.72).toFixed(2)),
+                ];
+        }
+
+        const totalSlots = anchors.length + 1;
+        const perSlot = Number((remainingEnd / totalSlots).toFixed(2));
+        let distributedSum = 0;
+
+        anchors.forEach((anchorTime, idx) => {
+          distributedSum += perSlot;
+          points.push({
+            key: `${s.id}-p-${idx}`,
+            segmentId: s.id,
+            atTime: anchorTime,
+            duration: perSlot,
+          });
+        });
+
+        const tailHold = Number(Math.max(0.2, remainingEnd - distributedSum).toFixed(2));
+        points.push({
+          key: `${s.id}-end`,
+          segmentId: s.id,
+          atTime: s.endTime,
+          duration: tailHold,
+        });
+      } else {
+        points.push({
+          key: `${s.id}-end`,
+          segmentId: s.id,
+          atTime: s.endTime,
+          duration: remainingEnd,
+        });
+      }
     }
   }
 
@@ -363,6 +440,9 @@ export function getFreezePoints(segments: DubbingSegment[]): FreezePoint[] {
  * Never clamps UP faster than available/actual!
  */
 export function computeShortSpeedFactor(seg: DubbingSegment): number {
+  if (seg.manualVideoSpeed !== undefined && Math.abs(seg.manualVideoSpeed - 1.0) >= 0.03) {
+    return Number(Math.max(0.5, Math.min(3.5, seg.manualVideoSpeed)).toFixed(3));
+  }
   if (seg.audioDuration === undefined || !Number.isFinite(seg.audioDuration)) {
     return 1.0;
   }
@@ -377,13 +457,32 @@ export function computeShortSpeedFactor(seg: DubbingSegment): number {
 }
 
 /**
- * Collect ordered video speed-up sub-ranges for SHORT segments with shortSpeedUp enabled.
+ * Collect ordered video speed-up (or manual speed override) ranges.
  */
 export function getSpeedUpRanges(segments: DubbingSegment[]): SpeedUpRange[] {
   const ranges: SpeedUpRange[] = [];
   const sorted = [...segments].sort((a, b) => a.startTime - b.startTime);
 
   for (const s of sorted) {
+    if (
+      s.manualVideoSpeed !== undefined &&
+      Math.abs(s.manualVideoSpeed - 1.0) >= 0.03
+    ) {
+      const factor = Number(Math.max(0.5, Math.min(3.5, s.manualVideoSpeed)).toFixed(3));
+      const avail = Math.max(0.1, s.endTime - s.startTime);
+      const timeSaved = Number((avail - avail / factor).toFixed(3));
+      ranges.push({
+        key: `${s.id}-manual-speed`,
+        segmentId: s.id,
+        startTime: s.startTime,
+        endTime: s.endTime,
+        speedFactor: factor,
+        timeSaved,
+        zone: "uniform",
+      });
+      continue;
+    }
+
     if (!s.shortSpeedUp) continue;
     const zones =
       s.waveformAnalysis?.speedZones && s.waveformAnalysis.speedZones.length > 0

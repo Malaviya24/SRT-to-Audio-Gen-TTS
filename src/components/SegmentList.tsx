@@ -27,6 +27,7 @@ interface SegmentListProps {
   onAutoFitSegment: (id: number) => void;
   onToggleFreezeExtend: (id: number) => void;
   onToggleShortSpeedUp: (id: number) => void;
+  onManualVideoSpeedChange?: (id: number, speed: number | undefined) => void;
   onAddManualFreeze: (id: number, atTime: number, duration: number) => void;
   onRemoveManualFreeze: (id: number, freezeId: string) => void;
   onSnapToOriginal: (id: number) => void;
@@ -51,6 +52,7 @@ export default function SegmentList({
   onAutoFitSegment,
   onToggleFreezeExtend,
   onToggleShortSpeedUp,
+  onManualVideoSpeedChange,
   onAddManualFreeze,
   onRemoveManualFreeze,
   onSnapToOriginal,
@@ -146,6 +148,7 @@ export default function SegmentList({
               onAutoFit={onAutoFitSegment}
               onToggleFreezeExtend={onToggleFreezeExtend}
               onToggleShortSpeedUp={onToggleShortSpeedUp}
+              onManualVideoSpeedChange={onManualVideoSpeedChange}
               onAddManualFreeze={onAddManualFreeze}
               onRemoveManualFreeze={onRemoveManualFreeze}
               onSnapToOriginal={onSnapToOriginal}

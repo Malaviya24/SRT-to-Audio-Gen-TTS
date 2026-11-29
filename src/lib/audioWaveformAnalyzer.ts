@@ -25,6 +25,7 @@ export interface SegmentWaveformMetrics {
   activeSpeechDur: number;
   leadingSilence: number;
   silenceAfter: number;
+  internalPauses: number[];
   avgRMS: number;
   hasVoice: boolean;
 }
@@ -139,6 +140,7 @@ export function analyzeAudioRange(
       activeSpeechDur: windowDuration,
       leadingSilence: 0,
       silenceAfter: 0,
+      internalPauses: [],
       avgRMS: 0,
       hasVoice: false,
     };
@@ -231,10 +233,44 @@ export function analyzeAudioRange(
       activeSpeechDur: 0,
       leadingSilence: 0,
       silenceAfter: Number(windowDuration.toFixed(2)),
+      internalPauses: [],
       avgRMS: Number(avgRMS.toFixed(4)),
       hasVoice: false,
     };
   }
+
+  // Detect internal silent/breath pauses (>= 220ms) between firstVoice and lastVoice
+  // so long overruns can place smooth Freeze+Zoom breaks on real pauses instead of dumping all at end
+  const pauseCandidates: Array<{ mid: number; dur: number }> = [];
+  let silenceRunStart = -1;
+  for (let f = firstVoice; f <= lastVoice; f++) {
+    if (!isVoice[f]) {
+      if (silenceRunStart === -1) silenceRunStart = f;
+    } else {
+      if (silenceRunStart !== -1) {
+        const lenFrames = f - silenceRunStart;
+        const durSec = (lenFrames * hopSize) / sampleRate;
+        if (durSec >= 0.22) {
+          const midFrame = silenceRunStart + lenFrames * 0.5;
+          const midSec = clampedStart + (midFrame * hopSize) / sampleRate;
+          if (midSec > clampedStart + 1.2 && midSec < clampedEnd - 1.2) {
+            pauseCandidates.push({ mid: Number(midSec.toFixed(2)), dur: durSec });
+          }
+        }
+        silenceRunStart = -1;
+      }
+    }
+  }
+
+  // Pick top up to 3 longest well-spaced internal pauses (>= 2.2s apart)
+  const internalPauses: number[] = [];
+  for (const cand of pauseCandidates.sort((a, b) => b.dur - a.dur)) {
+    if (internalPauses.every((t) => Math.abs(t - cand.mid) >= 2.2)) {
+      internalPauses.push(cand.mid);
+    }
+    if (internalPauses.length >= 3) break;
+  }
+  internalPauses.sort((a, b) => a - b);
 
   const speechStart = clampedStart + (firstVoice * hopSize) / sampleRate;
   const speechEnd = Math.min(
@@ -256,6 +292,7 @@ export function analyzeAudioRange(
     activeSpeechDur: Number(activeSpeechDur.toFixed(2)),
     leadingSilence: Number(leadingSilence.toFixed(2)),
     silenceAfter: Number(silenceAfter.toFixed(2)),
+    internalPauses,
     avgRMS: Number(avgRMS.toFixed(4)),
     hasVoice: true,
   };
@@ -286,6 +323,7 @@ export function analyzeSegmentsWaveforms(
       origActiveSpeechDur: metrics.activeSpeechDur,
       origLeadingSilence: metrics.leadingSilence,
       origSilenceAfter: metrics.silenceAfter,
+      origInternalPauses: metrics.internalPauses,
       origAvgRMS: metrics.avgRMS,
     });
   }

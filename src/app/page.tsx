@@ -105,6 +105,8 @@ export default function Home() {
   settingsRef.current = settings;
   const ttsQueueRef = useRef<Array<{ id: number; speedOverride?: number }>>([]);
   const isProcessingQueueRef = useRef(false);
+  const autoFitAttemptedRef = useRef<Set<number>>(new Set());
+  const pumpTtsQueueRef = useRef<() => void>(() => {});
 
   const playAudioBuffer = useCallback((buffer: AudioBuffer, onEndedCb?: () => void) => {
     const ctx = audioContextRef.current ?? new AudioContext();
@@ -213,6 +215,54 @@ export default function Home() {
           }
 
           const isAuto = settingsRef.current?.autoSyncEnabled !== false;
+          const existingSeg = segmentsRef.current.find((s) => s.id === segmentId);
+          const baseTtsSpeed = settingsRef.current?.speed || 1.0;
+
+          // Auto-Fit TTS speech speed ONCE when seg.speed === "auto" and speech overruns window (> +0.25s)
+          if (
+            isAuto &&
+            existingSeg &&
+            existingSeg.speed === "auto" &&
+            !autoFitAttemptedRef.current.has(segmentId)
+          ) {
+            const avail = Math.max(0.1, existingSeg.endTime - existingSeg.startTime);
+            if (audioDur > avail + 0.25) {
+              const fitSpeed = computeAutoFitSpeed({
+                ...existingSeg,
+                speed: baseTtsSpeed,
+                audioDuration: audioDur,
+              });
+              if (fitSpeed > baseTtsSpeed + 0.04) {
+                autoFitAttemptedRef.current.add(segmentId);
+                setSegments((prev) =>
+                  prev.map((s) =>
+                    s.id === segmentId
+                      ? { ...s, speed: fitSpeed, syncStatus: "generating" }
+                      : s
+                  )
+                );
+                if (isProcessingQueueRef.current) {
+                  ttsQueueRef.current.unshift({ id: segmentId, speedOverride: fitSpeed });
+                  pumpTtsQueueRef.current();
+                } else {
+                  const curSet = settingsRef.current;
+                  worker.postMessage({
+                    type: "SYNTHESIZE",
+                    payload: {
+                      segmentId: existingSeg.id,
+                      text: existingSeg.text,
+                      lang: curSet.lang,
+                      voice: existingSeg.voice ?? curSet.voice,
+                      speed: fitSpeed,
+                      steps: existingSeg.steps ?? curSet.steps,
+                    },
+                  });
+                }
+                return;
+              }
+            }
+          }
+
           setSegments((prev) =>
             prev.map((s) => {
               if (s.id !== segmentId) return s;
@@ -239,7 +289,7 @@ export default function Home() {
             }
           }
           if (isProcessingQueueRef.current) {
-            pumpTtsQueue();
+            pumpTtsQueueRef.current();
           }
         });
       }
@@ -261,7 +311,7 @@ export default function Home() {
           )
         );
         if (isProcessingQueueRef.current) {
-          pumpTtsQueue();
+          pumpTtsQueueRef.current();
         }
       }
     };
@@ -565,21 +615,22 @@ export default function Home() {
   const postSynthesizeForSegment = useCallback(
     (seg: DubbingSegment, speedOverride?: number) => {
       if (!ttsWorkerRef.current) return;
+      const curSettings = settingsRef.current;
       const effectiveSpeed =
-        speedOverride ?? (seg.speed === "auto" ? settings.speed : seg.speed);
+        speedOverride ?? (seg.speed === "auto" ? curSettings.speed : seg.speed);
       ttsWorkerRef.current.postMessage({
         type: "SYNTHESIZE",
         payload: {
           segmentId: seg.id,
           text: seg.text,
-          lang: settings.lang,
-          voice: seg.voice ?? settings.voice,
+          lang: curSettings.lang,
+          voice: seg.voice ?? curSettings.voice,
           speed: effectiveSpeed,
-          steps: seg.steps ?? settings.steps,
+          steps: seg.steps ?? curSettings.steps,
         },
       });
     },
-    [settings]
+    []
   );
 
   const pumpTtsQueue = useCallback(() => {
@@ -596,6 +647,7 @@ export default function Home() {
     isProcessingQueueRef.current = true;
     postSynthesizeForSegment(seg, nextItem.speedOverride);
   }, [postSynthesizeForSegment]);
+  pumpTtsQueueRef.current = pumpTtsQueue;
 
   const generateTTS = useCallback(
     (segId: number, speedOverride?: number) => {
@@ -605,6 +657,11 @@ export default function Home() {
       }
       const seg = segmentsRef.current.find((s) => s.id === segId);
       if (!seg || !ttsWorkerRef.current) return;
+      if (speedOverride !== undefined) {
+        autoFitAttemptedRef.current.add(segId);
+      } else {
+        autoFitAttemptedRef.current.delete(segId);
+      }
       setSegments((prev) =>
         prev.map((s) =>
           s.id === segId ? { ...s, syncStatus: "generating" } : s
@@ -623,6 +680,7 @@ export default function Home() {
     const current = segmentsRef.current;
     if (current.length === 0) return;
     if (current.some((s) => s.syncStatus === "generating")) return;
+    autoFitAttemptedRef.current.clear();
     setSegments((prev) =>
       prev.map((s) => ({ ...s, syncStatus: "generating" }))
     );
@@ -652,6 +710,22 @@ export default function Home() {
     setStatusType("success");
   }, []);
 
+  const handleToggleAllFreezeOverruns = useCallback(() => {
+    const current = segmentsRef.current;
+    if (current.some((s) => s.syncStatus === "generating")) return;
+    const hasActive = current.some((s) => s.freezeExtend);
+    const hasUnfrozenOverruns = current.some(
+      (s) => s.syncStatus === "overrun" && !s.freezeExtend
+    );
+    if (hasActive && !hasUnfrozenOverruns) {
+      setSegments((prev) => prev.map((s) => ({ ...s, freezeExtend: false })));
+      setStatusMessage("Cleared Freeze+Zoom across all segments");
+      setStatusType("info");
+    } else {
+      handleAutoFreezeZoomAll();
+    }
+  }, [handleAutoFreezeZoomAll]);
+
   const handleAutoSpeedUpAllShort = useCallback(() => {
     const current = segmentsRef.current;
     if (current.some((s) => s.syncStatus === "generating")) return;
@@ -672,11 +746,62 @@ export default function Home() {
     setStatusType("success");
   }, []);
 
+  const handleToggleAllSpeedUpShort = useCallback(() => {
+    const current = segmentsRef.current;
+    if (current.some((s) => s.syncStatus === "generating")) return;
+    const hasActive = current.some((s) => s.shortSpeedUp);
+    const hasUnspedShort = current.some(
+      (s) => s.syncStatus === "short" && !s.shortSpeedUp && computeShortSpeedFactor(s) > 1.03
+    );
+    if (hasActive && !hasUnspedShort) {
+      setSegments((prev) => prev.map((s) => ({ ...s, shortSpeedUp: false })));
+      setStatusMessage("Cleared Short Video Speed-Up across all segments");
+      setStatusType("info");
+    } else {
+      handleAutoSpeedUpAllShort();
+    }
+  }, [handleAutoSpeedUpAllShort]);
+
+  const handleManualVideoSpeedChange = useCallback(
+    (id: number, videoSpeed: number | undefined) => {
+      const isAuto = settingsRef.current?.autoSyncEnabled !== false;
+      setSegments((prev) =>
+        prev.map((s) => {
+          if (s.id !== id) return s;
+          return computeSyncStatus(
+            { ...s, manualVideoSpeed: videoSpeed },
+            isAuto
+          );
+        })
+      );
+    },
+    []
+  );
+
+  const handleApplyAllVideoSpeed = useCallback(
+    (videoSpeed: number | undefined) => {
+      const isAuto = settingsRef.current?.autoSyncEnabled !== false;
+      setSegments((prev) =>
+        prev.map((s) =>
+          computeSyncStatus({ ...s, manualVideoSpeed: videoSpeed }, isAuto)
+        )
+      );
+      setStatusMessage(
+        videoSpeed === undefined
+          ? "Reset all segments to Smart Auto video speed"
+          : `Set video playback speed to ${videoSpeed.toFixed(2)}× across all segments`
+      );
+      setStatusType("info");
+    },
+    []
+  );
+
   const handleAutoFitSegment = useCallback(
     (segId: number) => {
       const seg = segmentsRef.current.find((s) => s.id === segId);
       if (!seg || seg.syncStatus === "generating") return;
       const newSpeed = computeAutoFitSpeed(seg);
+      autoFitAttemptedRef.current.add(segId);
       setSegments((prev) =>
         prev.map((s) => (s.id === segId ? { ...s, speed: newSpeed } : s))
       );
@@ -685,16 +810,15 @@ export default function Home() {
     [generateTTS]
   );
 
-  const handleAutoSyncAllOverruns = useCallback(() => {
+  const handleFitAllOverrunsTTS = useCallback(() => {
     const current = segmentsRef.current;
     if (current.some((s) => s.syncStatus === "generating")) return;
-    const overruns = current.filter(
-      (s) => s.syncStatus === "overrun" && !s.freezeExtend
-    );
+    const overruns = current.filter((s) => s.syncStatus === "overrun");
     if (overruns.length === 0) return;
 
     const speedMap = new Map<number, number>();
     for (const s of overruns) {
+      autoFitAttemptedRef.current.add(s.id);
       speedMap.set(s.id, computeAutoFitSpeed(s));
     }
 
@@ -711,12 +835,16 @@ export default function Home() {
       id: s.id,
       speedOverride: speedMap.get(s.id),
     }));
-    setStatusMessage(`Auto-fitting ${overruns.length} overrun segment(s)...`);
+    setStatusMessage(`Fitting TTS speed on ${overruns.length} overrunning segment(s)...`);
     setTtsProgress(1);
     if (!isProcessingQueueRef.current) {
       pumpTtsQueue();
     }
   }, [pumpTtsQueue]);
+
+  const handleAutoSyncAllOverruns = useCallback(() => {
+    handleFitAllOverrunsTTS();
+  }, [handleFitAllOverrunsTTS]);
 
   const handleExport = useCallback(
     async (format: ExportFormat) => {
@@ -1060,6 +1188,10 @@ export default function Home() {
               return undefined;
             })()}
             onSecondaryCtaClick2={handleAutoSpeedUpAllShort}
+            onFitAllOverrunsTTS={handleFitAllOverrunsTTS}
+            onToggleAllFreezeOverruns={handleToggleAllFreezeOverruns}
+            onToggleAllSpeedUpShort={handleToggleAllSpeedUpShort}
+            onApplyAllVideoSpeed={handleApplyAllVideoSpeed}
             isLoading={
               isDownloadingModel ||
               segments.some((s) => s.syncStatus === "generating") ||
@@ -1079,7 +1211,8 @@ export default function Home() {
             activeSegmentId={activeSegmentId}
             showOriginal={showOriginal}
             settings={settings}
-            onTextChange={(id, text) =>
+            onTextChange={(id, text) => {
+              autoFitAttemptedRef.current.delete(id);
               setSegments((prev) =>
                 prev.map((s) =>
                   s.id === id
@@ -1094,9 +1227,10 @@ export default function Home() {
                       }
                     : s
                 )
-              )
-            }
-            onVoiceChange={(id, voice) =>
+              );
+            }}
+            onVoiceChange={(id, voice) => {
+              autoFitAttemptedRef.current.delete(id);
               setSegments((prev) =>
                 prev.map((s) =>
                   s.id === id
@@ -1111,9 +1245,10 @@ export default function Home() {
                       }
                     : s
                 )
-              )
-            }
-            onSpeedChange={(id, speed) =>
+              );
+            }}
+            onSpeedChange={(id, speed) => {
+              autoFitAttemptedRef.current.delete(id);
               setSegments((prev) =>
                 prev.map((s) =>
                   s.id === id
@@ -1128,8 +1263,8 @@ export default function Home() {
                       }
                     : s
                 )
-              )
-            }
+              );
+            }}
             onStepsChange={(id, steps) =>
               setSegments((prev) =>
                 prev.map((s) => (s.id === id ? { ...s, steps } : s))
@@ -1161,6 +1296,7 @@ export default function Home() {
                 )
               )
             }
+            onManualVideoSpeedChange={handleManualVideoSpeedChange}
             onAddManualFreeze={(id, atTime, dur) =>
               setSegments((prev) =>
                 prev.map((s) => {

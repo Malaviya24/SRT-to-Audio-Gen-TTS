@@ -15,6 +15,10 @@ interface SearchAndStatusBarProps {
   onSecondaryCtaClick?: () => void;
   secondaryCtaLabel2?: string;
   onSecondaryCtaClick2?: () => void;
+  onFitAllOverrunsTTS?: () => void;
+  onToggleAllFreezeOverruns?: () => void;
+  onToggleAllSpeedUpShort?: () => void;
+  onApplyAllVideoSpeed?: (speed: number | undefined) => void;
   isLoading: boolean;
   ttsProgress: number; // 0-100
   onDismissStatus: () => void;
@@ -62,6 +66,10 @@ export default function SearchAndStatusBar({
   onSecondaryCtaClick,
   secondaryCtaLabel2,
   onSecondaryCtaClick2,
+  onFitAllOverrunsTTS,
+  onToggleAllFreezeOverruns,
+  onToggleAllSpeedUpShort,
+  onApplyAllVideoSpeed,
   isLoading,
   ttsProgress,
   onDismissStatus,
@@ -110,6 +118,23 @@ export default function SearchAndStatusBar({
   }, [query, replaceText, onReplaceAll]);
 
   const style = STATUS_STYLES[statusType] ?? STATUS_STYLES.info;
+
+  const syncStats = useMemo(() => {
+    const synthesized = segments.filter((s) => s.audioDuration !== undefined);
+    const overruns = segments.filter((s) => s.syncStatus === "overrun");
+    const freezeActive = segments.filter((s) => s.freezeExtend);
+    const shorts = segments.filter((s) => s.syncStatus === "short");
+    const speedActive = segments.filter((s) => s.shortSpeedUp);
+    const fits = segments.filter((s) => s.syncStatus === "fit");
+    return {
+      hasSynthesized: synthesized.length > 0,
+      overrunCount: overruns.length,
+      freezeActiveCount: freezeActive.length,
+      shortCount: shorts.length,
+      speedActiveCount: speedActive.length,
+      fitCount: fits.length,
+    };
+  }, [segments]);
 
   return (
     <div className="w-full flex flex-col gap-2">
@@ -284,6 +309,96 @@ export default function SearchAndStatusBar({
           >
             <X size={14} />
           </button>
+        </div>
+      )}
+
+      {/* ── Always-Visible Quick Sync & Video Speed Control Bar ── */}
+      {syncStats.hasSynthesized && (
+        <div className="flex flex-wrap items-center gap-2 px-3.5 py-2 rounded-xl border border-white/[0.07] bg-white/[0.025] backdrop-blur-md text-xs">
+          <span className="text-[11px] font-medium text-[#8E95A5] mr-1">
+            Sync Controls:
+          </span>
+
+          {/* Overrun TTS Speed Fit Button */}
+          {onFitAllOverrunsTTS && (
+            <button
+              onClick={onFitAllOverrunsTTS}
+              disabled={isLoading || syncStats.overrunCount === 0}
+              className={`apple-btn flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-all ${
+                syncStats.overrunCount > 0
+                  ? "bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/40"
+                  : "bg-white/[0.03] text-[#8E95A5]/50 border-white/[0.06] cursor-not-allowed"
+              }`}
+              title="Increase dubbed TTS speech speed (up to 1.35×) on all overrunning lines to cut down or eliminate freezes"
+            >
+              🎯 Fit Overrun TTS Speed ({syncStats.overrunCount})
+            </button>
+          )}
+
+          {/* Freeze+Zoom Overrun Toggle Button */}
+          {onToggleAllFreezeOverruns && (
+            <button
+              onClick={onToggleAllFreezeOverruns}
+              disabled={isLoading || (syncStats.overrunCount === 0 && syncStats.freezeActiveCount === 0)}
+              className={`apple-btn flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-all ${
+                syncStats.freezeActiveCount > 0
+                  ? "bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border-cyan-500/50"
+                  : syncStats.overrunCount > 0
+                  ? "bg-white/[0.05] hover:bg-cyan-500/15 text-[#C8CDD8] hover:text-cyan-300 border-white/[0.12]"
+                  : "bg-white/[0.03] text-[#8E95A5]/50 border-white/[0.06] cursor-not-allowed"
+              }`}
+              title="Toggle Freeze+Zoom video pause/zoom across all overrun segments"
+            >
+              {syncStats.freezeActiveCount > 0
+                ? `⏸ Freeze+Zoom ON (${syncStats.freezeActiveCount} · Click to Clear)`
+                : `⏸ Freeze+Zoom Overruns (${syncStats.overrunCount})`}
+            </button>
+          )}
+
+          {/* Video Speed-Up Short Toggle Button */}
+          {onToggleAllSpeedUpShort && (
+            <button
+              onClick={onToggleAllSpeedUpShort}
+              disabled={isLoading || (syncStats.shortCount === 0 && syncStats.speedActiveCount === 0)}
+              className={`apple-btn flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-all ${
+                syncStats.speedActiveCount > 0
+                  ? "bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border-emerald-500/50"
+                  : syncStats.shortCount > 0
+                  ? "bg-white/[0.05] hover:bg-emerald-500/15 text-[#C8CDD8] hover:text-emerald-300 border-white/[0.12]"
+                  : "bg-white/[0.03] text-[#8E95A5]/50 border-white/[0.06] cursor-not-allowed"
+              }`}
+              title="Speed up video automatically on short segments where dubbed voice finishes early"
+            >
+              {syncStats.speedActiveCount > 0
+                ? `⚡ Video Speed-Up ON (${syncStats.speedActiveCount} · Click to Clear)`
+                : `⚡ Video Speed-Up Short (${syncStats.shortCount})`}
+            </button>
+          )}
+
+          {/* Global Video Playback Speed Override */}
+          {onApplyAllVideoSpeed && (
+            <label className="flex items-center gap-1.5 ml-auto text-[11px] text-[#8E95A5]">
+              <span>All Video Speed:</span>
+              <select
+                defaultValue="auto"
+                onChange={(e) => {
+                  const val = e.target.value;
+                  onApplyAllVideoSpeed(val === "auto" ? undefined : Number(val));
+                  e.target.value = "auto";
+                }}
+                disabled={isLoading}
+                className="bg-white/[0.05] text-[#F5F5F7] border border-white/[0.1] rounded-lg px-2 py-1 text-[11px] outline-none focus:border-[#0A84FF] cursor-pointer"
+                title="Set manual video playback speed multiplier across all segments"
+              >
+                <option value="auto">Smart Auto</option>
+                <option value="1">1.00× (Reset Normal)</option>
+                <option value="0.85">0.85× (Slow Motion Stretch)</option>
+                <option value="1.15">1.15× (Slightly Faster)</option>
+                <option value="1.25">1.25× (Faster Video)</option>
+                <option value="1.5">1.50× (Fast Video)</option>
+              </select>
+            </label>
+          )}
         </div>
       )}
     </div>
