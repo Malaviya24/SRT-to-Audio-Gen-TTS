@@ -142,19 +142,80 @@ export function getFreezePoints(segments: DubbingSegment[]): FreezePoint[] {
 }
 
 /**
- * Compute cumulative freeze duration occurring strictly before or at `time` (from earlier segments).
+ * Compute video playback speed factor (>1.0) for a SHORT segment so the video
+ * window compresses to match the shorter dubbed audio duration.
+ */
+export function computeShortSpeedFactor(seg: DubbingSegment): number {
+  if (seg.audioDuration === undefined || !Number.isFinite(seg.audioDuration)) {
+    return 1.0;
+  }
+  const available = Math.max(0.1, seg.endTime - seg.startTime);
+  const target = Math.max(0.4, seg.audioDuration + 0.15);
+  if (target >= available - 0.1) return 1.0;
+  const raw = available / target;
+  return Number(Math.min(3.0, Math.max(1.05, raw)).toFixed(2));
+}
+
+export interface SpeedUpRange {
+  key: string;
+  segmentId: number;
+  startTime: number;
+  endTime: number;
+  speedFactor: number;
+  timeSaved: number;
+}
+
+/**
+ * Collect ordered video speed-up ranges for SHORT segments with shortSpeedUp enabled.
+ */
+export function getSpeedUpRanges(segments: DubbingSegment[]): SpeedUpRange[] {
+  const ranges: SpeedUpRange[] = [];
+  const sorted = [...segments].sort((a, b) => a.startTime - b.startTime);
+
+  for (const s of sorted) {
+    if (!s.shortSpeedUp || s.syncStatus !== "short") continue;
+    const speedFactor = computeShortSpeedFactor(s);
+    if (speedFactor <= 1.02) continue;
+    const available = Math.max(0.1, s.endTime - s.startTime);
+    const compressed = available / speedFactor;
+    const timeSaved = Number(Math.max(0, available - compressed).toFixed(3));
+    if (timeSaved <= 0.05) continue;
+
+    ranges.push({
+      key: `${s.id}-speedup`,
+      segmentId: s.id,
+      startTime: s.startTime,
+      endTime: s.endTime,
+      speedFactor,
+      timeSaved,
+    });
+  }
+
+  return ranges;
+}
+
+/**
+ * Compute cumulative net timeline offset (freeze extensions minus short speed-up savings)
+ * occurring before `segmentStartTime` from other segments.
  */
 export function getCumulativeFreezeOffset(
   freezePoints: FreezePoint[],
-  segmentEndTime: number,
-  segmentId: number
+  segmentStartTime: number,
+  segmentId: number,
+  speedUpRanges: SpeedUpRange[] = []
 ): number {
   let offset = 0;
   for (const fp of freezePoints) {
     if (fp.segmentId === segmentId) continue;
-    if (fp.atTime <= segmentEndTime) {
+    if (fp.atTime <= segmentStartTime + 0.001) {
       offset += fp.duration;
     }
   }
-  return offset;
+  for (const sr of speedUpRanges) {
+    if (sr.segmentId === segmentId) continue;
+    if (sr.endTime <= segmentStartTime + 0.001) {
+      offset -= sr.timeSaved;
+    }
+  }
+  return Number(offset.toFixed(3));
 }

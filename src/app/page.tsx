@@ -24,6 +24,8 @@ import {
   computeAutoFitSpeed,
   getOverrunSegments,
   getFreezePoints,
+  getSpeedUpRanges,
+  computeShortSpeedFactor,
 } from "@/lib/syncEngine";
 import { stitchAudio } from "@/lib/audioStitcher";
 
@@ -564,11 +566,33 @@ export default function Home() {
     if (overruns.length === 0) return;
     setSegments((prev) =>
       prev.map((s) =>
-        s.syncStatus === "overrun" ? { ...s, freezeExtend: true } : s
+        s.syncStatus === "overrun"
+          ? { ...s, freezeExtend: true, shortSpeedUp: false }
+          : s
       )
     );
     setStatusMessage(
       `Enabled Freeze+Zoom on ${overruns.length} overrunning segment(s)`
+    );
+    setStatusType("success");
+  }, []);
+
+  const handleAutoSpeedUpAllShort = useCallback(() => {
+    const current = segmentsRef.current;
+    if (current.some((s) => s.syncStatus === "generating")) return;
+    const shorts = current.filter(
+      (s) => s.syncStatus === "short" && computeShortSpeedFactor(s) > 1.02
+    );
+    if (shorts.length === 0) return;
+    setSegments((prev) =>
+      prev.map((s) =>
+        s.syncStatus === "short" && computeShortSpeedFactor(s) > 1.02
+          ? { ...s, shortSpeedUp: true, freezeExtend: false }
+          : s
+      )
+    );
+    setStatusMessage(
+      `Enabled Auto Speed-Up on ${shorts.length} short segment(s)`
     );
     setStatusType("success");
   }, []);
@@ -663,11 +687,13 @@ export default function Home() {
           setExportStage("Initializing FFmpeg.wasm...");
           const { muxVideoWithAudio } = await import("@/lib/videoMuxer");
           const freezePoints = getFreezePoints(segments);
+          const speedUpRanges = getSpeedUpRanges(segments);
           const totalFreezeSec = freezePoints.reduce((acc, fp) => acc + fp.duration, 0);
+          const totalSavedSec = speedUpRanges.reduce((acc, sr) => acc + sr.timeSaved, 0);
           let dims = { width: 1280, height: 720 };
-          if (freezePoints.length > 0 && mediaURL) {
+          if ((freezePoints.length > 0 || speedUpRanges.length > 0) && mediaURL) {
             setStatusMessage(
-              `Rendering MP4 with ${freezePoints.length} Freeze+Zoom extension(s)...`
+              `Rendering MP4 (${freezePoints.length} freeze, ${speedUpRanges.length} speed-up)...`
             );
             dims = await new Promise<{ width: number; height: number }>((resolve) => {
               const v = document.createElement("video");
@@ -691,7 +717,8 @@ export default function Home() {
               setExportProgress(pct);
               if (stage) setExportStage(stage);
             },
-            duration + totalFreezeSec
+            Math.max(1, duration + totalFreezeSec - totalSavedSec),
+            speedUpRanges
           );
           await downloadBlob(blob, "dubbed_video.mp4", "video/mp4");
         }
@@ -860,13 +887,31 @@ export default function Home() {
               else if (ctaLabel.includes("Auto-Sync")) handleAutoSyncAllOverruns();
               else if (ctaLabel.includes("Download")) handleExport("wav");
             }}
-            secondaryCtaLabel={
-              !segments.some((s) => s.syncStatus === "generating") &&
-              getOverrunSegments(segments).some((s) => !s.freezeExtend)
-                ? "⏸ Auto Freeze+Zoom All"
-                : undefined
-            }
-            onSecondaryCtaClick={handleAutoFreezeZoomAll}
+            secondaryCtaLabel={(() => {
+              const isGen = segments.some((s) => s.syncStatus === "generating");
+              if (isGen) return undefined;
+              if (getOverrunSegments(segments).some((s) => !s.freezeExtend)) {
+                return "⏸ Auto Freeze+Zoom All";
+              }
+              if (
+                segments.some(
+                  (s) =>
+                    s.syncStatus === "short" &&
+                    !s.shortSpeedUp &&
+                    computeShortSpeedFactor(s) > 1.02
+                )
+              ) {
+                return "⚡ Auto Speed-Up Short";
+              }
+              return undefined;
+            })()}
+            onSecondaryCtaClick={() => {
+              if (getOverrunSegments(segments).some((s) => !s.freezeExtend)) {
+                handleAutoFreezeZoomAll();
+              } else {
+                handleAutoSpeedUpAllShort();
+              }
+            }}
             isLoading={
               isDownloadingModel ||
               segments.some((s) => s.syncStatus === "generating") ||
@@ -947,7 +992,18 @@ export default function Home() {
             onToggleFreezeExtend={(id) =>
               setSegments((prev) =>
                 prev.map((s) =>
-                  s.id === id ? { ...s, freezeExtend: !s.freezeExtend } : s
+                  s.id === id
+                    ? { ...s, freezeExtend: !s.freezeExtend, shortSpeedUp: false }
+                    : s
+                )
+              )
+            }
+            onToggleShortSpeedUp={(id) =>
+              setSegments((prev) =>
+                prev.map((s) =>
+                  s.id === id
+                    ? { ...s, shortSpeedUp: !s.shortSpeedUp, freezeExtend: false }
+                    : s
                 )
               )
             }

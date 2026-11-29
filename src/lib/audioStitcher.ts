@@ -1,5 +1,9 @@
 import type { DubbingSegment } from "@/types/dubbing";
-import { getFreezePoints, getCumulativeFreezeOffset } from "@/lib/syncEngine";
+import {
+  getFreezePoints,
+  getSpeedUpRanges,
+  getCumulativeFreezeOffset,
+} from "@/lib/syncEngine";
 
 function encodeWav16BitPCM(audioBuffer: AudioBuffer): ArrayBuffer {
   const numChannels = audioBuffer.numberOfChannels;
@@ -62,24 +66,36 @@ export async function stitchAudio(
   sampleRate = 44100
 ): Promise<ArrayBuffer> {
   const freezePoints = getFreezePoints(segments);
+  const speedUpRanges = getSpeedUpRanges(segments);
   const totalFreeze = freezePoints.reduce((acc, fp) => acc + fp.duration, 0);
+  const totalSaved = speedUpRanges.reduce((acc, sr) => acc + sr.timeSaved, 0);
 
   const maxSegEnd = segments.reduce((max, seg) => {
-    const offset = getCumulativeFreezeOffset(freezePoints, seg.startTime, seg.id);
-    const start = seg.startTime + offset;
+    const offset = getCumulativeFreezeOffset(
+      freezePoints,
+      seg.startTime,
+      seg.id,
+      speedUpRanges
+    );
+    const start = Math.max(0, seg.startTime + offset);
     const segEnd = seg.audioBuffer
       ? start + seg.audioBuffer.duration
       : seg.endTime + offset;
     return Math.max(max, segEnd);
   }, 0);
 
-  const renderDuration = Math.max(totalDuration + totalFreeze, maxSegEnd, 1);
+  const renderDuration = Math.max(totalDuration + totalFreeze - totalSaved, maxSegEnd, 1);
   const frameCount = Math.ceil(renderDuration * sampleRate);
   const offlineCtx = new OfflineAudioContext(2, frameCount, sampleRate);
 
   for (const seg of segments) {
     if (!seg.audioBuffer) continue;
-    const offset = getCumulativeFreezeOffset(freezePoints, seg.startTime, seg.id);
+    const offset = getCumulativeFreezeOffset(
+      freezePoints,
+      seg.startTime,
+      seg.id,
+      speedUpRanges
+    );
     const source = offlineCtx.createBufferSource();
     source.buffer = seg.audioBuffer;
     source.connect(offlineCtx.destination);

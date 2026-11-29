@@ -14,6 +14,7 @@ import {
   Loader2,
 } from "lucide-react";
 import type { DubbingSegment } from "@/types/dubbing";
+import { computeShortSpeedFactor } from "@/lib/syncEngine";
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
@@ -152,6 +153,7 @@ interface SegmentRowProps {
   onRegenerate: (id: number) => void;
   onAutoFit: (id: number) => void;
   onToggleFreezeExtend: (id: number) => void;
+  onToggleShortSpeedUp: (id: number) => void;
   onAddManualFreeze: (id: number, atTime: number, duration: number) => void;
   onRemoveManualFreeze: (id: number, freezeId: string) => void;
   onSnapToOriginal: (id: number) => void;
@@ -178,6 +180,7 @@ const SegmentRow = React.memo(function SegmentRow({
   onRegenerate,
   onAutoFit,
   onToggleFreezeExtend,
+  onToggleShortSpeedUp,
   onAddManualFreeze,
   onRemoveManualFreeze,
   onSnapToOriginal,
@@ -253,15 +256,17 @@ const SegmentRow = React.memo(function SegmentRow({
           )}
         </button>
 
-        {/* timestamp (+ shifted export timestamp when earlier Freeze+Zoom is active) */}
+        {/* timestamp (+ shifted export timestamp when earlier Freeze+Zoom or Speed-Up is active) */}
         <span className="font-mono text-[11px] text-[#8892A4] tabular-nums flex-shrink-0">
           {fmtTime(segment.startTime)}
-          {freezeOffsetSeconds > 0 && (
+          {Math.abs(freezeOffsetSeconds) > 0.05 && (
             <span
-              className="ml-1 text-[10px] text-cyan-400"
-              title="Shifted export timestamp after earlier Freeze+Zoom extensions"
+              className={`ml-1 text-[10px] ${
+                freezeOffsetSeconds > 0 ? "text-cyan-400" : "text-emerald-400"
+              }`}
+              title="Shifted export timestamp after earlier Freeze+Zoom / Speed-Up edits"
             >
-              → {fmtTime(segment.startTime + freezeOffsetSeconds)}
+              → {fmtTime(Math.max(0, segment.startTime + freezeOffsetSeconds))}
             </span>
           )}
         </span>
@@ -273,6 +278,29 @@ const SegmentRow = React.memo(function SegmentRow({
 
         {/* sync badge */}
         <SyncBadge segment={segment} />
+
+        {/* Speed-Up Video button on SHORT segments */}
+        {segment.syncStatus === "short" && (() => {
+          const factor = computeShortSpeedFactor(segment);
+          if (factor <= 1.02) return null;
+          const avail = Math.max(0.1, segment.endTime - segment.startTime);
+          const saved = avail - avail / factor;
+          return (
+            <button
+              onClick={() => onToggleShortSpeedUp(segment.id)}
+              className={`apple-btn text-[10px] font-medium px-2 py-0.5 rounded-full border flex-shrink-0 ${
+                segment.shortSpeedUp
+                  ? "bg-emerald-950/70 text-emerald-300 border-emerald-500/50"
+                  : "bg-white/[0.04] text-[#8E95A5] border-white/[0.1] hover:text-emerald-300 hover:border-emerald-500/40"
+              }`}
+              title="Automatically speed up this video segment so there is no dead pause after this short voice line"
+            >
+              {segment.shortSpeedUp
+                ? `⚡ Speed-Up ON (${factor.toFixed(2)}× · -${saved.toFixed(1)}s)`
+                : `⚡ Speed-Up (${factor.toFixed(2)}×)`}
+            </button>
+          );
+        })()}
 
         {/* Freeze & Zoom Video button (available on every segment) */}
         {(() => {

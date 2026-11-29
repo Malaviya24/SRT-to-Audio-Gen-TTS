@@ -31,6 +31,7 @@ export interface DubbingSegment extends SRTSegment {
   syncStatus: SyncStatus;
   overrunSeconds?: number;
   freezeExtend?: boolean;
+  shortSpeedUp?: boolean;
   manualFreezes?: ManualFreeze[];
   selected: boolean;
 }

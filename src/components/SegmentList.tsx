@@ -1,7 +1,12 @@
 "use client";
 import React, { useRef, useEffect, useCallback } from "react";
 import { FileText } from "lucide-react";
-import { getFreezePoints, getCumulativeFreezeOffset, computeNeededFreezeSeconds } from "@/lib/syncEngine";
+import {
+  getFreezePoints,
+  getSpeedUpRanges,
+  getCumulativeFreezeOffset,
+  computeNeededFreezeSeconds,
+} from "@/lib/syncEngine";
 import SegmentRow from "./SegmentRow";
 import type { DubbingSegment, GlobalSettings } from "@/types/dubbing";
 
@@ -20,6 +25,7 @@ interface SegmentListProps {
   onRegenerateSegment: (id: number) => void;
   onAutoFitSegment: (id: number) => void;
   onToggleFreezeExtend: (id: number) => void;
+  onToggleShortSpeedUp: (id: number) => void;
   onAddManualFreeze: (id: number, atTime: number, duration: number) => void;
   onRemoveManualFreeze: (id: number, freezeId: string) => void;
   onSnapToOriginal: (id: number) => void;
@@ -43,6 +49,7 @@ export default function SegmentList({
   onRegenerateSegment,
   onAutoFitSegment,
   onToggleFreezeExtend,
+  onToggleShortSpeedUp,
   onAddManualFreeze,
   onRemoveManualFreeze,
   onSnapToOriginal,
@@ -94,6 +101,7 @@ export default function SegmentList({
   }
 
   const freezePoints = getFreezePoints(segments);
+  const speedUpRanges = getSpeedUpRanges(segments);
 
   // ── segment list ─────────────────────────────────────────────────────────
   return (
@@ -102,7 +110,8 @@ export default function SegmentList({
         const freezeOffset = getCumulativeFreezeOffset(
           freezePoints,
           segment.startTime,
-          segment.id
+          segment.id,
+          speedUpRanges
         );
         const neededFreezeSeconds = computeNeededFreezeSeconds(
           segment,
@@ -132,6 +141,7 @@ export default function SegmentList({
               onRegenerate={onRegenerateSegment}
               onAutoFit={onAutoFitSegment}
               onToggleFreezeExtend={onToggleFreezeExtend}
+              onToggleShortSpeedUp={onToggleShortSpeedUp}
               onAddManualFreeze={onAddManualFreeze}
               onRemoveManualFreeze={onRemoveManualFreeze}
               onSnapToOriginal={onSnapToOriginal}

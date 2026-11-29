@@ -1,6 +1,6 @@
 import { FFmpeg } from "@ffmpeg/ffmpeg";
 import { fetchFile, toBlobURL } from "@ffmpeg/util";
-import type { FreezePoint } from "@/lib/syncEngine";
+import type { FreezePoint, SpeedUpRange } from "@/lib/syncEngine";
 
 let ffmpegInstance: FFmpeg | null = null;
 
@@ -24,8 +24,13 @@ export async function loadFFmpeg(): Promise<FFmpeg> {
   return ffmpeg;
 }
 
+type TimelineAction =
+  | { kind: "freeze"; atTime: number; duration: number }
+  | { kind: "speedup"; startTime: number; endTime: number; speedFactor: number };
+
 function buildFreezeZoomFilter(
   freezePoints: FreezePoint[],
+  speedUpRanges: SpeedUpRange[],
   width: number,
   height: number
 ): {
@@ -37,31 +42,99 @@ function buildFreezeZoomFilter(
   const fps = 30;
   const parts: string[] = [];
   const concatInputs: string[] = [];
+
+  const actions: TimelineAction[] = [
+    ...freezePoints.map((fp) => ({
+      kind: "freeze" as const,
+      atTime: fp.atTime,
+      duration: fp.duration,
+    })),
+    ...speedUpRanges.map((sr) => ({
+      kind: "speedup" as const,
+      startTime: sr.startTime,
+      endTime: sr.endTime,
+      speedFactor: sr.speedFactor,
+    })),
+  ].sort((a, b) => {
+    const ta = a.kind === "freeze" ? a.atTime : a.startTime;
+    const tb = b.kind === "freeze" ? b.atTime : b.startTime;
+    return ta - tb;
+  });
+
+  // Count how many trimmed chunks will be produced from [vbase]
+  type ChunkSpec =
+    | { kind: "normal"; start: number; end: number }
+    | { kind: "freezeChunk"; start: number; end: number; freezeDur: number }
+    | { kind: "speedChunk"; start: number; end: number; speedFactor: number };
+
+  const chunks: ChunkSpec[] = [];
   let prevTime = 0;
+
+  for (const act of actions) {
+    if (act.kind === "freeze") {
+      if (act.atTime > prevTime + 0.01) {
+        chunks.push({
+          kind: "freezeChunk",
+          start: prevTime,
+          end: act.atTime,
+          freezeDur: act.duration,
+        });
+        prevTime = act.atTime;
+      } else {
+        // Zero-length preceding chunk: freeze starting at prevTime
+        chunks.push({
+          kind: "freezeChunk",
+          start: Math.max(0, act.atTime - 0.04),
+          end: Math.max(0.04, act.atTime),
+          freezeDur: act.duration,
+        });
+        prevTime = Math.max(prevTime, act.atTime);
+      }
+    } else {
+      const s = Math.max(prevTime, act.startTime);
+      const e = Math.max(s + 0.05, act.endTime);
+      if (s > prevTime + 0.02) {
+        chunks.push({ kind: "normal", start: prevTime, end: s });
+      }
+      chunks.push({
+        kind: "speedChunk",
+        start: s,
+        end: e,
+        speedFactor: act.speedFactor,
+      });
+      prevTime = e;
+    }
+  }
 
   parts.push(`[0:v]fps=${fps},scale=${w}:${h},setsar=1[vbase]`);
 
-  const splitCount = freezePoints.length + 1;
+  const splitCount = chunks.length + 1;
   const splitLabels = Array.from({ length: splitCount }, (_, idx) => `[vin${idx}]`).join("");
   parts.push(`[vbase]split=${splitCount}${splitLabels}`);
 
-  freezePoints.forEach((fp, i) => {
-    const segLabel = `vseg${i}`;
+  chunks.forEach((ch, i) => {
+    const outLabel = `vseg${i}`;
     const vin = `[vin${i}]`;
-    const segDur = Math.max(0.05, fp.atTime - prevTime);
-    const segDurStr = segDur.toFixed(3);
-    const freezeDurStr = fp.duration.toFixed(3);
-
-    // Trim normal chunk, clone its last frame for freezeDurStr via tpad,
-    // and smoothly zoom inward (1.0 -> 1.08) during the frozen tail (t >= segDur).
-    parts.push(
-      `${vin}trim=start=${prevTime.toFixed(3)}:end=${fp.atTime.toFixed(3)},setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=${freezeDurStr},crop=w='if(gte(t\\,${segDurStr})\\,${w}/(1+0.08*min(1\\,(t-${segDurStr})/${freezeDurStr}))\\,${w})':h='if(gte(t\\,${segDurStr})\\,${h}/(1+0.08*min(1\\,(t-${segDurStr})/${freezeDurStr}))\\,${h})':x='(iw-ow)/2':y='(ih-oh)/2',scale=${w}:${h},setsar=1[${segLabel}]`
-    );
-    concatInputs.push(`[${segLabel}]`);
-    prevTime = fp.atTime;
+    if (ch.kind === "normal") {
+      parts.push(
+        `${vin}trim=start=${ch.start.toFixed(3)}:end=${ch.end.toFixed(3)},setpts=PTS-STARTPTS,setsar=1[${outLabel}]`
+      );
+    } else if (ch.kind === "speedChunk") {
+      parts.push(
+        `${vin}trim=start=${ch.start.toFixed(3)}:end=${ch.end.toFixed(3)},setpts=(PTS-STARTPTS)/${ch.speedFactor.toFixed(3)},fps=${fps},setsar=1[${outLabel}]`
+      );
+    } else {
+      const segDur = Math.max(0.04, ch.end - ch.start);
+      const segDurStr = segDur.toFixed(3);
+      const freezeDurStr = ch.freezeDur.toFixed(3);
+      parts.push(
+        `${vin}trim=start=${ch.start.toFixed(3)}:end=${ch.end.toFixed(3)},setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=${freezeDurStr},crop=w='if(gte(t\\,${segDurStr})\\,${w}/(1+0.08*min(1\\,(t-${segDurStr})/${freezeDurStr}))\\,${w})':h='if(gte(t\\,${segDurStr})\\,${h}/(1+0.08*min(1\\,(t-${segDurStr})/${freezeDurStr}))\\,${h})':x='(iw-ow)/2':y='(ih-oh)/2',scale=${w}:${h},setsar=1[${outLabel}]`
+      );
+    }
+    concatInputs.push(`[${outLabel}]`);
   });
 
-  const tailIn = `[vin${freezePoints.length}]`;
+  const tailIn = `[vin${chunks.length}]`;
   parts.push(
     `${tailIn}trim=start=${prevTime.toFixed(3)},setpts=PTS-STARTPTS,setsar=1[vtail]`
   );
@@ -76,7 +149,7 @@ function buildFreezeZoomFilter(
 
 /**
  * Mux original video with dubbed WAV audio (-c:v copy -c:a aac),
- * optionally freezing & zooming video at overrun points or mixing original audio.
+ * optionally freezing+zooming overrun points or speeding up short segments.
  */
 export async function muxVideoWithAudio(
   videoFile: File,
@@ -86,7 +159,8 @@ export async function muxVideoWithAudio(
   freezePoints: FreezePoint[] = [],
   videoDimensions: { width: number; height: number } = { width: 1280, height: 720 },
   onProgress?: (percent: number, stage?: string) => void,
-  expectedDurationSec?: number
+  expectedDurationSec?: number,
+  speedUpRanges: SpeedUpRange[] = []
 ): Promise<Blob> {
   onProgress?.(10, "Loading FFmpeg.wasm...");
   const ffmpeg = await loadFFmpeg();
@@ -124,8 +198,8 @@ export async function muxVideoWithAudio(
     if (pct > 0) {
       onProgress?.(
         pct,
-        freezePoints.length > 0
-          ? `Rendering Freeze+Zoom & muxing MP4 (${pct}%)...`
+        freezePoints.length > 0 || speedUpRanges.length > 0
+          ? `Rendering timeline edits & muxing MP4 (${pct}%)...`
           : `Muxing MP4 (${pct}%)...`
       );
     }
@@ -134,18 +208,21 @@ export async function muxVideoWithAudio(
   ffmpeg.on("log", logHandler);
   ffmpeg.on("progress", progressHandler);
 
+  const hasTimelineEdits = freezePoints.length > 0 || speedUpRanges.length > 0;
+
   try {
     onProgress?.(
       25,
-      freezePoints.length > 0
-        ? "Rendering Freeze+Zoom frames & encoding MP4..."
+      hasTimelineEdits
+        ? "Rendering Freeze+Zoom / Speed-Up frames & encoding MP4..."
         : "Muxing video & audio (-c:v copy)..."
     );
     let exitCode = 0;
 
-    if (freezePoints.length > 0) {
+    if (hasTimelineEdits) {
       const { filterParts, videoMap } = buildFreezeZoomFilter(
         freezePoints,
+        speedUpRanges,
         videoDimensions.width,
         videoDimensions.height
       );

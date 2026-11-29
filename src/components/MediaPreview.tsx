@@ -9,7 +9,11 @@ import React, {
 } from "react";
 import { Play, Pause, Volume2, VolumeX, Upload, Maximize2, Minimize2 } from "lucide-react";
 import { DubbingSegment } from "@/types/dubbing";
-import { getFreezePoints, getCumulativeFreezeOffset } from "@/lib/syncEngine";
+import {
+  getFreezePoints,
+  getSpeedUpRanges,
+  computeShortSpeedFactor,
+} from "@/lib/syncEngine";
 
 interface MediaPreviewProps {
   mediaFile: File | null;
@@ -225,6 +229,11 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
         if (el) {
           ignoreSeekResetRef.current = true;
           el.currentTime = seg.startTime;
+          const previewSpeed =
+            seg.shortSpeedUp && seg.syncStatus === "short"
+              ? computeShortSpeedFactor(seg)
+              : 1.0;
+          el.playbackRate = previewSpeed;
           setDisplayTime(seg.startTime);
           onTimeUpdate(seg.startTime);
         }
@@ -247,11 +256,17 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
 
         if (!hasEndFreeze) {
           const segDur = Math.max(0.2, seg.endTime - seg.startTime);
-          const bufDur = buf?.duration ?? segDur;
-          const totalMs = Math.max(segDur + totalSegFreeze, bufDur) * 1000;
+          const previewSpeed =
+            seg.shortSpeedUp && seg.syncStatus === "short"
+              ? computeShortSpeedFactor(seg)
+              : 1.0;
+          const compressedSegDur = segDur / previewSpeed;
+          const bufDur = buf?.duration ?? compressedSegDur;
+          const totalMs = Math.max(compressedSegDur + totalSegFreeze, bufDur) * 1000;
           previewStopTimerRef.current = setTimeout(() => {
             isSinglePreviewRef.current = false;
             singlePreviewSegIdRef.current = null;
+            el.playbackRate = 1.0;
             el.pause();
             stopScheduledAudio();
           }, totalMs);
@@ -454,12 +469,23 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
 
     const progressPercent = duration > 0 ? (displayTime / duration) * 100 : 0;
     const freezePoints = getFreezePoints(segments);
+    const speedUpRanges = getSpeedUpRanges(segments);
     const totalFreezeSeconds = freezePoints.reduce((acc, fp) => acc + fp.duration, 0);
-    const exportedDuration = duration + totalFreezeSeconds;
+    const totalSavedSeconds = speedUpRanges.reduce((acc, sr) => acc + sr.timeSaved, 0);
+    const exportedDuration = Math.max(0.5, duration + totalFreezeSeconds - totalSavedSeconds);
     const passedFreezeSeconds = freezePoints
       .filter((fp) => fp.atTime < displayTime - 0.05)
       .reduce((acc, fp) => acc + fp.duration, 0);
-    const currentExportTime = displayTime + passedFreezeSeconds;
+    const passedSavedSeconds = speedUpRanges.reduce((acc, sr) => {
+      if (displayTime >= sr.endTime) return acc + sr.timeSaved;
+      if (displayTime > sr.startTime) {
+        const frac = (displayTime - sr.startTime) / Math.max(0.1, sr.endTime - sr.startTime);
+        return acc + sr.timeSaved * frac;
+      }
+      return acc;
+    }, 0);
+    const currentExportTime = Math.max(0, displayTime + passedFreezeSeconds - passedSavedSeconds);
+    const hasTimelineTimeDiff = totalFreezeSeconds > 0 || totalSavedSeconds > 0;
 
     /* ── Shared media event props ── */
     const mediaEventProps = {
@@ -473,13 +499,15 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
       onLoadedMetadata: handleDurationChange,
     };
 
-    /* ── 60fps Sync Loop: check freeze+zoom BEFORE starting next segment ── */
+    /* ── 60fps Sync Loop: check freeze+zoom BEFORE starting next segment & apply SHORT video speed-up ── */
     useEffect(() => {
       if (!isPlaying) {
         if (rafIdRef.current !== null) {
           cancelAnimationFrame(rafIdRef.current);
           rafIdRef.current = null;
         }
+        const el = isVideo ? videoRef.current : audioRef.current;
+        if (el && el.playbackRate !== 1.0) el.playbackRate = 1.0;
         return;
       }
 
@@ -492,6 +520,15 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
         setDisplayTime(nowTime);
 
         if (isVideo && !isFreezeHoldRef.current && !el.paused) {
+          const speedRanges = getSpeedUpRanges(segmentsRef.current);
+          const activeSpeed = speedRanges.find(
+            (sr) => nowTime >= sr.startTime && nowTime < sr.endTime - 0.03
+          );
+          const targetRate = activeSpeed ? activeSpeed.speedFactor : 1.0;
+          if (Math.abs(el.playbackRate - targetRate) > 0.02) {
+            el.playbackRate = targetRate;
+          }
+
           const freezePoints = getFreezePoints(segmentsRef.current);
           let frozeThisTick = false;
 
@@ -648,16 +685,18 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
             {isPlaying ? <Pause size={13} /> : <Play size={13} className="ml-0.5" />}
           </button>
 
-          {/* Time (shows both raw and Freeze+Zoom exported duration) */}
+          {/* Time (shows both raw and Freeze+Zoom / Speed-Up exported duration) */}
           <span className="mono text-[11px] text-[#9BA3B4] shrink-0">
-            {totalFreezeSeconds > 0 ? (
+            {hasTimelineTimeDiff ? (
               <>
                 {formatTime(currentExportTime)} /{" "}
                 <span className="text-[#5AC8FA] font-medium">
                   {formatTime(exportedDuration)}
                 </span>{" "}
                 <span className="text-[#5AC8FA]/80 text-[10px]">
-                  (+{totalFreezeSeconds.toFixed(1)}s)
+                  ({totalFreezeSeconds > 0 ? `+${totalFreezeSeconds.toFixed(1)}s` : ""}
+                  {totalFreezeSeconds > 0 && totalSavedSeconds > 0 ? " " : ""}
+                  {totalSavedSeconds > 0 ? `-${totalSavedSeconds.toFixed(1)}s` : ""})
                 </span>
               </>
             ) : (
