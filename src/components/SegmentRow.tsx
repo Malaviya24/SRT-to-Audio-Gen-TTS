@@ -274,22 +274,37 @@ const SegmentRow = React.memo(function SegmentRow({
         {/* sync badge */}
         <SyncBadge segment={segment} />
 
-        {/* Freeze & Zoom Video button on overrun */}
-        {segment.syncStatus === "overrun" && (
-          <button
-            onClick={() => onToggleFreezeExtend(segment.id)}
-            className={`text-[10px] font-medium px-2 py-0.5 rounded border transition-colors flex-shrink-0 ${
-              segment.freezeExtend
-                ? "bg-cyan-950/70 text-cyan-300 border-cyan-600/50"
-                : "bg-[#0B0C10] text-[#8892A4] border-[#1E222D] hover:text-cyan-300 hover:border-cyan-600/40"
-            }`}
-            title="Pause & smoothly zoom the video at the end of this line so the audio finishes before the next scene"
-          >
-            {segment.freezeExtend
-              ? `⏸ Freeze+Zoom ON (+${(neededFreezeSeconds ?? ((segment.overrunSeconds ?? 0) + 0.05)).toFixed(1)}s)`
-              : "⏸ Freeze+Zoom Video"}
-          </button>
-        )}
+        {/* Freeze & Zoom Video button (available on every segment) */}
+        {(() => {
+          const manualSum = (segment.manualFreezes ?? []).reduce(
+            (acc, m) => acc + m.duration,
+            0
+          );
+          const autoNeeded =
+            segment.syncStatus === "overrun"
+              ? neededFreezeSeconds ?? (segment.overrunSeconds ?? 0) + 0.05
+              : 0;
+          const totalFreeze = Math.max(autoNeeded, manualSum);
+          return (
+            <button
+              onClick={() => onToggleFreezeExtend(segment.id)}
+              className={`text-[10px] font-medium px-2 py-0.5 rounded border transition-colors flex-shrink-0 ${
+                segment.freezeExtend
+                  ? "bg-cyan-950/70 text-cyan-300 border-cyan-600/50"
+                  : segment.syncStatus === "overrun"
+                  ? "bg-[#0B0C10] text-amber-300/90 border-amber-500/35 hover:text-cyan-300 hover:border-cyan-600/40"
+                  : "bg-[#0B0C10] text-[#8892A4] border-[#1E222D] hover:text-cyan-300 hover:border-cyan-600/40"
+              }`}
+              title="Pause & smoothly zoom the video during this segment (auto-extends overrun or add manual freeze points)"
+            >
+              {segment.freezeExtend
+                ? totalFreeze > 0
+                  ? `⏸ Freeze+Zoom ON (+${totalFreeze.toFixed(1)}s)`
+                  : "⏸ Freeze+Zoom ON"
+                : "⏸ Freeze+Zoom"}
+            </button>
+          );
+        })()}
 
         {/* interactive per-segment voice & speed selectors */}
         <div className="flex items-center gap-1.5 flex-1 min-w-0">
@@ -397,12 +412,13 @@ const SegmentRow = React.memo(function SegmentRow({
       </div>
 
       {/* ── Manual Freeze & Zoom Planner (when Freeze+Zoom is ON) ─── */}
-      {segment.freezeExtend &&
-        segment.syncStatus === "overrun" &&
-        (segment.overrunSeconds ?? 0) > 0 && (() => {
-          const totalNeeded = Number(
-            (neededFreezeSeconds ?? (segment.overrunSeconds ?? 0) + 0.05).toFixed(2)
-          );
+      {segment.freezeExtend && (() => {
+          const totalNeeded =
+            segment.syncStatus === "overrun"
+              ? Number(
+                  (neededFreezeSeconds ?? (segment.overrunSeconds ?? 0) + 0.05).toFixed(2)
+                )
+              : 0;
           const manuals = segment.manualFreezes ?? [];
           const manualSum = Number(
             manuals.reduce((acc, m) => acc + m.duration, 0).toFixed(2)
