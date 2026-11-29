@@ -1,6 +1,6 @@
 "use client";
 import React, { useRef, useState } from "react";
-import { Upload, Download, ChevronDown, Mic2, Volume2 } from "lucide-react";
+import { Upload, Download, ChevronDown, Mic2, Volume2, Zap } from "lucide-react";
 import { GlobalSettings, ExportFormat } from "@/types/dubbing";
 
 interface TopBarProps {
@@ -223,6 +223,31 @@ export default function TopBar({
             className={`${selectClass} w-16 text-center`}
           />
         </label>
+
+        {/* Auto Smart-Sync Engine Toggle */}
+        <button
+          onClick={() =>
+            onSettingsChange({
+              autoSyncEnabled: settings.autoSyncEnabled !== false ? false : true,
+            })
+          }
+          className={`apple-btn flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border transition-all ${
+            settings.autoSyncEnabled !== false
+              ? "bg-emerald-950/70 text-emerald-300 border-emerald-500/50 shadow-[0_0_12px_rgba(16,185,129,0.25)]"
+              : "bg-white/[0.04] text-[#8E95A5] border-white/[0.1] hover:text-white"
+          }`}
+          title="Auto Smart-Sync: Automatically analyzes speech waveform and applies Freeze+Zoom or Video Speed-Up without manual clicking"
+        >
+          <Zap
+            size={12}
+            className={
+              settings.autoSyncEnabled !== false
+                ? "text-emerald-400 fill-emerald-400 animate-pulse"
+                : "text-[#8E95A5]"
+            }
+          />
+          <span>Auto-Sync: {settings.autoSyncEnabled !== false ? "ON" : "OFF"}</span>
+        </button>
 
         {/* Export dropdown */}
         <div className="relative" ref={exportDropdownRef}>

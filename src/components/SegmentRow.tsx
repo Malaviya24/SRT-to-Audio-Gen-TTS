@@ -276,6 +276,26 @@ const SegmentRow = React.memo(function SegmentRow({
           {duration.toFixed(1)}s
         </span>
 
+        {/* Deep waveform analysis metrics */}
+        {segment.waveformAnalysis?.origSpeechDuration !== undefined &&
+          segment.waveformAnalysis.origSpeechDuration > 0 && (
+            <span
+              className="text-[10px] px-1.5 py-0.5 rounded bg-blue-500/10 text-blue-300/90 border border-blue-500/25 font-mono tabular-nums flex-shrink-0"
+              title={`Original speech waveform: ${segment.waveformAnalysis.origSpeechDuration.toFixed(1)}s voice, ${(segment.waveformAnalysis.origSilenceAfter ?? 0).toFixed(1)}s trailing pause`}
+            >
+              Orig: {segment.waveformAnalysis.origSpeechDuration.toFixed(1)}s
+            </span>
+          )}
+
+        {segment.audioDuration !== undefined && segment.audioDuration > 0 && (
+          <span
+            className="text-[10px] px-1.5 py-0.5 rounded bg-purple-500/10 text-purple-300/90 border border-purple-500/25 font-mono tabular-nums flex-shrink-0"
+            title={`Generated dubbed TTS audio: ${segment.audioDuration.toFixed(1)}s`}
+          >
+            Dub: {segment.audioDuration.toFixed(1)}s
+          </span>
+        )}
+
         {/* sync badge */}
         <SyncBadge segment={segment} />
 
@@ -296,7 +316,7 @@ const SegmentRow = React.memo(function SegmentRow({
               title="Automatically speed up this video segment so there is no dead pause after this short voice line"
             >
               {segment.shortSpeedUp
-                ? `⚡ Speed-Up ON (${factor.toFixed(2)}× · -${saved.toFixed(1)}s)`
+                ? `⚡ Auto Speed-Up (${factor.toFixed(2)}× · -${saved.toFixed(1)}s)`
                 : `⚡ Speed-Up (${factor.toFixed(2)}×)`}
             </button>
           );
@@ -327,8 +347,8 @@ const SegmentRow = React.memo(function SegmentRow({
             >
               {segment.freezeExtend
                 ? totalFreeze > 0
-                  ? `⏸ Freeze+Zoom ON (+${totalFreeze.toFixed(1)}s)`
-                  : "⏸ Freeze+Zoom ON"
+                  ? `⏸ Auto Freeze+Zoom (+${totalFreeze.toFixed(1)}s)`
+                  : "⏸ Auto Freeze+Zoom"
                 : "⏸ Freeze+Zoom"}
             </button>
           );

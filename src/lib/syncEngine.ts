@@ -1,43 +1,79 @@
-import type { DubbingSegment } from "@/types/dubbing";
+import type { DubbingSegment, AudioWaveformAnalysis } from "@/types/dubbing";
 
 const FIT_TOLERANCE_SEC = 0.05;
 const SHORT_GAP_THRESHOLD_SEC = 0.12;
 
 /**
- * Compare generated audioDuration against the segment's available window.
+ * Compare generated audioDuration against the segment's available window and original waveform.
  * - overrun: speech exceeds available window by more than 0.05s
  * - short: speech finishes earlier with noticeable silence (>= 0.12s remaining)
  * - fit: perfectly aligned within tolerance
+ *
+ * When autoSyncEnabled is true, automatically engages Freeze+Zoom or Short Video Speed-Up
+ * so the user never has to manually click buttons per segment.
  */
-export function computeSyncStatus(seg: DubbingSegment): DubbingSegment {
+export function computeSyncStatus(
+  seg: DubbingSegment,
+  autoSyncEnabled = true
+): DubbingSegment {
   if (seg.audioDuration === undefined || !Number.isFinite(seg.audioDuration)) {
     return seg;
   }
 
   const available = Math.max(0.05, seg.endTime - seg.startTime);
   const actual = seg.audioDuration;
+  const analysis: AudioWaveformAnalysis = { ...seg.waveformAnalysis };
 
   if (actual > available + FIT_TOLERANCE_SEC) {
+    const overrunSec = Number((actual - available).toFixed(2));
+    analysis.autoDecision = "freeze";
+    analysis.autoFreezeDuration = overrunSec;
+
     return {
       ...seg,
       syncStatus: "overrun",
-      overrunSeconds: Number((actual - available).toFixed(2)),
+      overrunSeconds: overrunSec,
+      freezeExtend: autoSyncEnabled ? true : seg.freezeExtend,
+      shortSpeedUp: autoSyncEnabled ? false : seg.shortSpeedUp,
+      waveformAnalysis: analysis,
     };
   }
 
   if (actual < available - SHORT_GAP_THRESHOLD_SEC) {
+    const factor = Number(Math.min(3.5, Math.max(1.03, available / actual)).toFixed(2));
+    analysis.autoDecision = "speedup";
+    analysis.autoSpeedFactor = factor;
+
     return {
       ...seg,
       syncStatus: "short",
       overrunSeconds: undefined,
+      shortSpeedUp: autoSyncEnabled ? true : seg.shortSpeedUp,
+      freezeExtend: autoSyncEnabled ? false : seg.freezeExtend,
+      waveformAnalysis: analysis,
     };
   }
 
+  analysis.autoDecision = "fit";
   return {
     ...seg,
     syncStatus: "fit",
     overrunSeconds: undefined,
+    freezeExtend: autoSyncEnabled ? false : seg.freezeExtend,
+    shortSpeedUp: autoSyncEnabled ? false : seg.shortSpeedUp,
+    waveformAnalysis: analysis,
   };
+}
+
+/**
+ * Automatically apply smart sync decisions across all segments based on
+ * generated audio durations and original audio waveform analysis.
+ */
+export function applyAutoSyncToAll(
+  segments: DubbingSegment[],
+  autoSyncEnabled = true
+): DubbingSegment[] {
+  return segments.map((s) => computeSyncStatus(s, autoSyncEnabled));
 }
 
 /**

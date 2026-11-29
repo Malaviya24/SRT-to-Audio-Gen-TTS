@@ -10,6 +10,7 @@ interface WaveformTimelineProps {
   onSeek: (time: number) => void;
   onSegmentClick: (segmentId: number) => void;
   onSegmentRegionUpdate: (segmentId: number, startTime: number, endTime: number) => void;
+  onAudioBufferReady?: (buffer: AudioBuffer) => void;
 }
 
 function formatTime(seconds: number): string {
@@ -25,6 +26,7 @@ export default function WaveformTimeline({
   onSeek,
   onSegmentClick,
   onSegmentRegionUpdate,
+  onAudioBufferReady,
 }: WaveformTimelineProps) {
   const waveformRef = useRef<HTMLDivElement>(null);
   const wavesurferRef = useRef<any>(null);
@@ -81,16 +83,29 @@ export default function WaveformTimeline({
         setDuration(dur);
         setIsReady(true);
 
+        try {
+          const decoded = ws.getDecodedData?.();
+          if (decoded && onAudioBufferReady) {
+            onAudioBufferReady(decoded);
+          }
+        } catch (e) {
+          console.warn("[WaveformTimeline] Could not extract decoded data:", e);
+        }
+
         // Add regions for each segment
         segments.forEach((seg, idx) => {
+          const color = seg.freezeExtend
+            ? "rgba(6,182,212,0.3)"
+            : seg.shortSpeedUp
+            ? "rgba(16,185,129,0.3)"
+            : seg.syncStatus === "overrun"
+            ? "rgba(239,68,68,0.25)"
+            : "rgba(59,89,152,0.3)";
           regionsPlugin.addRegion({
             id: `seg-${seg.id}`,
             start: seg.startTime,
             end: seg.endTime,
-            color:
-              seg.syncStatus === "overrun"
-                ? "rgba(239,68,68,0.25)"
-                : "rgba(59,89,152,0.3)",
+            color,
             drag: true,
             resize: true,
             content: String(idx + 1),
@@ -142,6 +157,15 @@ export default function WaveformTimeline({
     const regions: any[] = rp.getRegions();
     const existingById = new Map(regions.map((r) => [r.id, r]));
 
+    const getSegColor = (seg: DubbingSegment) =>
+      seg.freezeExtend
+        ? "rgba(6,182,212,0.3)"
+        : seg.shortSpeedUp
+        ? "rgba(16,185,129,0.3)"
+        : seg.syncStatus === "overrun"
+        ? "rgba(239,68,68,0.25)"
+        : "rgba(59,89,152,0.3)";
+
     if (regions.length !== segments.length) {
       rp.clearRegions();
       segments.forEach((seg, idx) => {
@@ -149,10 +173,7 @@ export default function WaveformTimeline({
           id: `seg-${seg.id}`,
           start: seg.startTime,
           end: seg.endTime,
-          color:
-            seg.syncStatus === "overrun"
-              ? "rgba(239,68,68,0.25)"
-              : "rgba(59,89,152,0.3)",
+          color: getSegColor(seg),
           drag: true,
           resize: true,
           content: String(idx + 1),
@@ -165,10 +186,7 @@ export default function WaveformTimeline({
       const region = existingById.get(`seg-${seg.id}`);
       if (region) {
         region.setOptions({
-          color:
-            seg.syncStatus === "overrun"
-              ? "rgba(239,68,68,0.25)"
-              : "rgba(59,89,152,0.3)",
+          color: getSegColor(seg),
         });
       }
     });

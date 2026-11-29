@@ -22,6 +22,17 @@ export interface ManualFreeze {
   duration: number; // seconds to freeze & zoom
 }
 
+export interface AudioWaveformAnalysis {
+  origSpeechDuration?: number;   // active spoken duration in original audio (seconds)
+  origSpeechStart?: number;      // timestamp when voice activity starts in segment
+  origSpeechEnd?: number;        // timestamp when voice activity stops in segment
+  origSilenceAfter?: number;     // trailing silence / pause after speech in segment
+  origAvgRMS?: number;           // average vocal energy
+  autoDecision?: "fit" | "speedup" | "freeze";
+  autoSpeedFactor?: number;
+  autoFreezeDuration?: number;
+}
+
 export interface DubbingSegment extends SRTSegment {
   voice: string;
   speed: number | "auto";
@@ -33,6 +44,7 @@ export interface DubbingSegment extends SRTSegment {
   freezeExtend?: boolean;
   shortSpeedUp?: boolean;
   manualFreezes?: ManualFreeze[];
+  waveformAnalysis?: AudioWaveformAnalysis;
   selected: boolean;
 }
 
@@ -57,6 +69,7 @@ export interface GlobalSettings {
   voice: string;
   speed: number;
   steps: number;
+  autoSyncEnabled?: boolean;
 }
 
 export type ExportFormat = "wav" | "mp4";
