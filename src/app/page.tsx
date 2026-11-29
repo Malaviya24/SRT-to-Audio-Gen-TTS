@@ -85,7 +85,7 @@ export default function Home() {
   const mediaPreviewRef = useRef<MediaPreviewHandle | null>(null);
   const segmentsRef = useRef<DubbingSegment[]>([]);
   segmentsRef.current = segments;
-  const ttsQueueRef = useRef<number[]>([]);
+  const ttsQueueRef = useRef<Array<{ id: number; speedOverride?: number }>>([]);
   const isProcessingQueueRef = useRef(false);
 
   const playAudioBuffer = useCallback((buffer: AudioBuffer, onEndedCb?: () => void) => {
@@ -185,7 +185,6 @@ export default function Home() {
               return computeSyncStatus(updated);
             })
           );
-          setTtsProgress(0);
           if (pendingPreviewIdRef.current === segmentId) {
             pendingPreviewIdRef.current = null;
             const segForPreview = segmentsRef.current.find((s) => s.id === segmentId);
@@ -260,6 +259,21 @@ export default function Home() {
   // ─── Status Updates ───────────────────────────────────────────────────────
   useEffect(() => {
     if (!modelReady || srtError) return;
+    const generatingCount = segments.filter(
+      (s) => s.syncStatus === "generating"
+    ).length;
+    if (generatingCount > 0) {
+      const total = segments.length;
+      const done = total - generatingCount;
+      const pct = total > 0 ? Math.max(1, Math.round((done / total) * 100)) : 1;
+      setTtsProgress(pct);
+      setStatusMessage(`Generating TTS (${done} / ${total}) · Please wait...`);
+      setStatusType("info");
+      setCtaLabel("Generating TTS...");
+      return;
+    }
+
+    setTtsProgress(0);
     const overruns = getOverrunSegments(segments).filter((s) => !s.freezeExtend);
     if (overruns.length > 0) {
       setStatusMessage(
@@ -277,6 +291,7 @@ export default function Home() {
         setCtaLabel("Download Synced Audio →");
       } else {
         setStatusMessage(`${segments.length} segments loaded · Supertonic 3 Ready`);
+        setStatusType("info");
         setCtaLabel("Generate All TTS →");
       }
     }
@@ -490,14 +505,14 @@ export default function Home() {
       isProcessingQueueRef.current = false;
       return;
     }
-    const nextId = ttsQueueRef.current.shift()!;
-    const seg = segmentsRef.current.find((s) => s.id === nextId);
+    const nextItem = ttsQueueRef.current.shift()!;
+    const seg = segmentsRef.current.find((s) => s.id === nextItem.id);
     if (!seg) {
       pumpTtsQueue();
       return;
     }
     isProcessingQueueRef.current = true;
-    postSynthesizeForSegment(seg);
+    postSynthesizeForSegment(seg, nextItem.speedOverride);
   }, [postSynthesizeForSegment]);
 
   const generateTTS = useCallback(
@@ -525,11 +540,12 @@ export default function Home() {
     }
     const current = segmentsRef.current;
     if (current.length === 0) return;
+    if (current.some((s) => s.syncStatus === "generating")) return;
     setSegments((prev) =>
       prev.map((s) => ({ ...s, syncStatus: "generating" }))
     );
-    ttsQueueRef.current = current.map((s) => s.id);
-    setStatusMessage(`Generating TTS for ${current.length} segments...`);
+    ttsQueueRef.current = current.map((s) => ({ id: s.id }));
+    setStatusMessage(`Generating TTS (0 / ${current.length}) · Please wait...`);
     setTtsProgress(1);
     if (!isProcessingQueueRef.current) {
       pumpTtsQueue();
@@ -537,7 +553,9 @@ export default function Home() {
   }, [modelReady, pumpTtsQueue]);
 
   const handleAutoFreezeZoomAll = useCallback(() => {
-    const overruns = getOverrunSegments(segmentsRef.current);
+    const current = segmentsRef.current;
+    if (current.some((s) => s.syncStatus === "generating")) return;
+    const overruns = getOverrunSegments(current);
     if (overruns.length === 0) return;
     setSegments((prev) =>
       prev.map((s) =>
@@ -552,22 +570,49 @@ export default function Home() {
 
   const handleAutoFitSegment = useCallback(
     (segId: number) => {
-      const seg = segments.find((s) => s.id === segId);
-      if (!seg) return;
+      const seg = segmentsRef.current.find((s) => s.id === segId);
+      if (!seg || seg.syncStatus === "generating") return;
       const newSpeed = computeAutoFitSpeed(seg);
       setSegments((prev) =>
         prev.map((s) => (s.id === segId ? { ...s, speed: newSpeed } : s))
       );
       generateTTS(segId, newSpeed);
     },
-    [segments, generateTTS]
+    [generateTTS]
   );
 
   const handleAutoSyncAllOverruns = useCallback(() => {
-    const overruns = segments.filter((s) => s.syncStatus === "overrun");
-    overruns.forEach((s) => handleAutoFitSegment(s.id));
-    setStatusMessage(`Auto-fitting ${overruns.length} overrun segments...`);
-  }, [segments, handleAutoFitSegment]);
+    const current = segmentsRef.current;
+    if (current.some((s) => s.syncStatus === "generating")) return;
+    const overruns = current.filter(
+      (s) => s.syncStatus === "overrun" && !s.freezeExtend
+    );
+    if (overruns.length === 0) return;
+
+    const speedMap = new Map<number, number>();
+    for (const s of overruns) {
+      speedMap.set(s.id, computeAutoFitSpeed(s));
+    }
+
+    setSegments((prev) =>
+      prev.map((s) => {
+        const nextSpeed = speedMap.get(s.id);
+        return nextSpeed !== undefined
+          ? { ...s, speed: nextSpeed, syncStatus: "generating" }
+          : s;
+      })
+    );
+
+    ttsQueueRef.current = overruns.map((s) => ({
+      id: s.id,
+      speedOverride: speedMap.get(s.id),
+    }));
+    setStatusMessage(`Auto-fitting ${overruns.length} overrun segment(s)...`);
+    setTtsProgress(1);
+    if (!isProcessingQueueRef.current) {
+      pumpTtsQueue();
+    }
+  }, [pumpTtsQueue]);
 
   const handleExport = useCallback(
     async (format: ExportFormat) => {
@@ -782,12 +827,17 @@ export default function Home() {
               else if (ctaLabel.includes("Download")) handleExport("wav");
             }}
             secondaryCtaLabel={
+              !segments.some((s) => s.syncStatus === "generating") &&
               getOverrunSegments(segments).some((s) => !s.freezeExtend)
                 ? "⏸ Auto Freeze+Zoom All"
                 : undefined
             }
             onSecondaryCtaClick={handleAutoFreezeZoomAll}
-            isLoading={isDownloadingModel || (ttsProgress > 0 && ttsProgress < 100)}
+            isLoading={
+              isDownloadingModel ||
+              segments.some((s) => s.syncStatus === "generating") ||
+              (ttsProgress > 0 && ttsProgress < 100)
+            }
             ttsProgress={ttsProgress}
             onDismissStatus={() => setStatusType("info")}
           />
