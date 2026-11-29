@@ -92,6 +92,7 @@ export default function Home() {
   const [exportStage, setExportStage] = useState("");
   const [exportStartedAtMs, setExportStartedAtMs] = useState<number | null>(null);
   const [originalVolume, setOriginalVolume] = useState(0.12);
+  const [origDecodeSeq, setOrigDecodeSeq] = useState(0);
   const [bgAudioConfig, setBgAudioConfig] = useState<BackgroundAudioConfig | null>(null);
   const [bgTimelineBuffer, setBgTimelineBuffer] = useState<AudioBuffer | null>(null);
   const [settings, setSettings] = useState<GlobalSettings>({
@@ -168,6 +169,7 @@ export default function Home() {
   const runDeepWaveformAnalysis = useCallback(
     (buffer: AudioBuffer, skipAutoAlign = false) => {
       originalAudioBufferRef.current = buffer;
+      setOrigDecodeSeq((c) => c + 1);
 
       // If UVR background was uploaded BEFORE original media, auto-align it now
       let activeDualStem = getDualStemContext();
@@ -181,6 +183,9 @@ export default function Home() {
         };
         bgAudioConfigRef.current = updatedCfg;
         setBgAudioConfig(updatedCfg);
+        if (segmentsRef.current.length === 0) {
+          setOriginalVolume(1.0);
+        }
         if (updatedCfg.enabled) {
           activeDualStem = {
             bgBuffer: bgAudioBufferRef.current,
@@ -230,10 +235,20 @@ export default function Home() {
         const freezePoints = getFreezePoints(segments);
         const speedUpRanges = getSpeedUpRanges(segments);
         const maxSegBound = segments.reduce((m, s) => Math.max(m, s.endTime), 0);
-        const sourceSpan = Math.max(duration || 0, maxSegBound, bgBuf.duration, 1);
+        const sourceSpan = Math.max(
+          duration || 0,
+          maxSegBound,
+          originalAudioBufferRef.current?.duration ?? 0,
+          bgBuf.duration,
+          1
+        );
         const chunks = buildTimelineChunks(freezePoints, speedUpRanges, sourceSpan);
         const timelineEnd =
           chunks.length > 0 ? chunks[chunks.length - 1].outputEnd : sourceSpan;
+
+        const origPCMForDuck = originalAudioBufferRef.current
+          ? audioBufferToStereoPCM(originalAudioBufferRef.current)
+          : undefined;
 
         const pcm = renderTimelineBackgroundTrack(
           audioBufferToStereoPCM(bgBuf),
@@ -241,7 +256,8 @@ export default function Home() {
           Math.max(timelineEnd, 1),
           segments,
           bgAudioConfig,
-          ctx.sampleRate
+          ctx.sampleRate,
+          origPCMForDuck
         );
         setBgTimelineBuffer(stereoPCMToAudioBuffer(pcm, ctx));
       } catch {
@@ -250,7 +266,7 @@ export default function Home() {
     }, 100);
 
     return () => clearTimeout(timer);
-  }, [bgAudioConfig, segments, duration]);
+  }, [bgAudioConfig, segments, duration, origDecodeSeq]);
 
   // ─── TTS Worker Setup ─────────────────────────────────────────────────────
   useEffect(() => {
@@ -593,9 +609,12 @@ export default function Home() {
       if (mediaURL) URL.revokeObjectURL(mediaURL);
       originalAudioBufferRef.current = null;
       const url = URL.createObjectURL(file);
+      const isVid =
+        file.type.startsWith("video/") ||
+        /\.(mp4|m4v|mov|mkv|webm|avi|wmv|flv|mpeg|mpg)$/i.test(file.name);
       setMediaFile(file);
       setMediaURL(url);
-      setIsVideo(file.type.startsWith("video/"));
+      setIsVideo(isVid);
       setStatusMessage(`Media loaded: ${file.name} · Analyzing audio waveform...`);
       setStatusType("info");
     },
@@ -636,16 +655,26 @@ export default function Home() {
         };
         bgAudioConfigRef.current = nextConfig;
         setBgAudioConfig(nextConfig);
-        setOriginalVolume(0);
+
+        const hasSrtSegments = segmentsRef.current.length > 0;
+        if (hasSrtSegments) {
+          // SRT dubbing workflow: mute original English vocal stem automatically
+          setOriginalVolume(0);
+        } else {
+          // No-SRT pre-dubbed video mode: preserve media voice track at 100%
+          setOriginalVolume(1.0);
+        }
 
         if (originalAudioBufferRef.current) {
           runDeepWaveformAnalysis(originalAudioBufferRef.current, true);
           setStatusMessage(
-            `UVR Background synced (${offsetSec >= 0 ? "+" : ""}${Math.round(
-              offsetSec * 1000
-            )}ms · ${Math.round(
-              confidence * 100
-            )}% match) · Original vocals muted`
+            hasSrtSegments
+              ? `UVR Background synced (${offsetSec >= 0 ? "+" : ""}${Math.round(
+                  offsetSec * 1000
+                )}ms · ${Math.round(confidence * 100)}% match) · Original vocals muted`
+              : `UVR Background synced (${offsetSec >= 0 ? "+" : ""}${Math.round(
+                  offsetSec * 1000
+                )}ms · ${Math.round(confidence * 100)}% match) · Media voice at 100% + auto-ducking enabled`
           );
           setStatusType("success");
         } else {
@@ -874,6 +903,10 @@ export default function Home() {
         setSegments(enriched);
       } else {
         setSegments(aligned);
+      }
+
+      if (bgAudioConfigRef.current?.enabled) {
+        setOriginalVolume(0);
       }
 
       if (originalSegments.length > 0) {
@@ -1186,26 +1219,43 @@ export default function Home() {
 
   const handleExport = useCallback(
     async (format: ExportFormat) => {
-      if (segments.length === 0) return;
-
       if (format === "srt") {
+        if (segments.length === 0) {
+          setStatusMessage("No subtitle segments loaded to export as .srt");
+          setStatusType("warning");
+          return;
+        }
         const srtContent = exportSRT(segments);
         const blob = new Blob([srtContent], {
           type: "text/plain;charset=utf-8",
         });
+        const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
-        a.href = URL.createObjectURL(blob);
+        a.href = url;
         a.download = "edited_hindi_dubbing.srt";
+        document.body.appendChild(a);
         a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
         setStatusMessage("Exported edited script (.srt) successfully!");
         setStatusType("success");
+        return;
+      }
+
+      if (
+        segments.length === 0 &&
+        !mediaFile &&
+        !bgAudioBufferRef.current
+      ) {
+        setStatusMessage("Upload media, segments, or UVR background audio before exporting.");
+        setStatusType("warning");
         return;
       }
 
       setIsExporting(true);
       setExportFormatState(format);
       setExportProgress(5);
-      setExportStage("Stitching dubbed audio timeline...");
+      setExportStage("Preparing audio & timeline tracks...");
       setExportStartedAtMs(Date.now());
       setStatusMessage("Exporting...");
       try {
@@ -1252,17 +1302,62 @@ export default function Home() {
           }
 
           // Standard browser download
+          const url = URL.createObjectURL(blob);
           const a = document.createElement("a");
-          a.href = URL.createObjectURL(blob);
+          a.href = url;
           a.download = filename;
+          document.body.appendChild(a);
           a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 15000);
         };
+
+        // Ensure original media audio is decoded if needed (e.g. pre-dubbed video + UVR BG mode)
+        let origBuf = originalAudioBufferRef.current;
+        const effectiveOrigVol =
+          segments.length === 0 && originalVolume <= 0.01 && mediaFile
+            ? 1.0
+            : originalVolume;
+        let fallbackFfmpegOrigMix = false;
+
+        if (!origBuf && mediaFile && effectiveOrigVol > 0.005) {
+          try {
+            setExportStage("Decoding media audio track...");
+            const ctx = audioContextRef.current ?? new AudioContext();
+            audioContextRef.current = ctx;
+            const mediaArr = await mediaFile.arrayBuffer();
+            origBuf = await ctx.decodeAudioData(mediaArr);
+            originalAudioBufferRef.current = origBuf;
+          } catch {
+            // If browser AudioContext cannot decode container audio codec directly, let FFmpeg mix [0:a]
+            fallbackFfmpegOrigMix = format === "mp4";
+          }
+        }
+
+        const effectiveDuration = Math.max(
+          duration || 0,
+          origBuf?.duration ?? 0,
+          bgAudioBufferRef.current?.duration ?? 0
+        );
 
         const bgArg =
           bgAudioBufferRef.current && bgAudioConfig?.enabled
             ? { buffer: bgAudioBufferRef.current, config: bgAudioConfig }
             : undefined;
-        const wav = await stitchAudio(segments, duration, 44100, bgArg);
+        const origArg =
+          origBuf && effectiveOrigVol > 0.005
+            ? { buffer: origBuf, volume: effectiveOrigVol }
+            : undefined;
+
+        setExportStage("Stitching dubbed audio & UVR background...");
+        const wav = await stitchAudio(
+          segments,
+          effectiveDuration,
+          44100,
+          bgArg,
+          origArg
+        );
+
         if (format === "wav") {
           setExportProgress(100);
           setExportStage("Preparing WAV download...");
@@ -1274,7 +1369,7 @@ export default function Home() {
           const freezePoints = getFreezePoints(segments);
           const speedUpRanges = getSpeedUpRanges(segments);
           const maxSegEnd = segments.reduce((m, s) => Math.max(m, s.endTime), 0);
-          const sourceSpan = Math.max(duration || 0, maxSegEnd);
+          const sourceSpan = Math.max(effectiveDuration, maxSegEnd);
           const timelineChunks =
             freezePoints.length > 0 || speedUpRanges.length > 0
               ? buildTimelineChunks(freezePoints, speedUpRanges, sourceSpan)
@@ -1282,7 +1377,7 @@ export default function Home() {
           const expectedOutDur =
             timelineChunks.length > 0
               ? timelineChunks[timelineChunks.length - 1].outputEnd
-              : Math.max(1, duration);
+              : Math.max(1, effectiveDuration);
 
           let dims = { width: 1280, height: 720 };
           if ((freezePoints.length > 0 || speedUpRanges.length > 0) && mediaURL) {
@@ -1303,8 +1398,8 @@ export default function Home() {
           const blob = await muxVideoWithAudio(
             mediaFile,
             wav,
-            false,
-            originalVolume,
+            fallbackFfmpegOrigMix,
+            effectiveOrigVol,
             freezePoints,
             dims,
             (pct, stage) => {
@@ -1313,7 +1408,7 @@ export default function Home() {
             },
             expectedOutDur,
             speedUpRanges,
-            duration > 0 ? duration : undefined
+            effectiveDuration > 0 ? effectiveDuration : undefined
           );
           await downloadBlob(blob, "dubbed_video.mp4", "video/mp4");
         }

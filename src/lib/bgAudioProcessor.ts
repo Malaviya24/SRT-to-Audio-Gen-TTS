@@ -520,6 +520,24 @@ function buildFreezeChunkChannels(
   return { left: outL, right: outR };
 }
 
+function smoothDuckEnvelope(
+  targetGain: Float32Array,
+  hopSec: number
+): Float32Array {
+  const nFrames = targetGain.length;
+  const attackCoeff = 1 - Math.exp(-hopSec / 0.032);
+  const releaseCoeff = 1 - Math.exp(-hopSec / 0.115);
+  const smoothed = new Float32Array(nFrames);
+  let cur = targetGain[0];
+  for (let f = 0; f < nFrames; f++) {
+    const t = targetGain[f];
+    const coeff = t < cur ? attackCoeff : releaseCoeff;
+    cur += (t - cur) * coeff;
+    smoothed[f] = cur;
+  }
+  return smoothed;
+}
+
 /**
  * Build a smooth per-10ms-frame auto-ducking gain envelope in the output timeline
  * dipping from `bgVolume` down to `duckVolume` during active dubbed Hindi speech.
@@ -553,52 +571,151 @@ export function buildSpeechAutoDuckEnvelope(
     }
   }
 
-  // Smooth transitions asymmetrically: fast duck attack (~80ms), warm swell release (~280ms)
-  const attackCoeff = 1 - Math.exp(-hopSec / 0.032);
-  const releaseCoeff = 1 - Math.exp(-hopSec / 0.115);
-  const smoothed = new Float32Array(nFrames);
-  let cur = targetGain[0];
-  for (let f = 0; f < nFrames; f++) {
-    const t = targetGain[f];
-    const coeff = t < cur ? attackCoeff : releaseCoeff;
-    cur += (t - cur) * coeff;
-    smoothed[f] = cur;
-  }
-
-  return smoothed;
+  return smoothDuckEnvelope(targetGain, hopSec);
 }
 
 /**
- * Render the complete timeline-synchronized UVR background audio track matching every
- * Normal, Speed-Up (WSOLA pitch-preserved), and Freeze+Zoom (ambient bed sustained) chunk
- * in output timeline coordinates, with smooth automatic ducking under dubbed Hindi lines.
+ * When no TTS segments are present (e.g. mixing a pre-dubbed video with UVR BGM),
+ * detect spoken dialogue regions directly from the media audio minus aligned UVR BGM
+ * so the background track automatically ducks cleanly under speech.
  */
-export function renderTimelineBackgroundTrack(
-  bgInput: StereoPCM,
+export function buildAcousticDuckEnvelope(
+  origInput: StereoPCM,
+  bgAlignedRef: StereoPCM | undefined,
+  bgOffsetSec: number,
+  totalOutputDuration: number,
+  bgVolume: number,
+  duckVolume: number,
+  hopSec = 0.01
+): Float32Array {
+  const nFrames = Math.max(1, Math.ceil(totalOutputDuration / hopSec));
+  const targetGain = new Float32Array(nFrames);
+  targetGain.fill(bgVolume);
+
+  if (origInput.left.length < origInput.sampleRate * 0.25) {
+    return smoothDuckEnvelope(targetGain, hopSec);
+  }
+
+  const origSr = origInput.sampleRate;
+  const winSamples = Math.max(32, Math.round(0.02 * origSr));
+  const sameOrig = origInput.left === origInput.right;
+  const bgSr = bgAlignedRef?.sampleRate ?? origSr;
+  const bgLen = bgAlignedRef?.left.length ?? 0;
+  const sameBg = bgAlignedRef ? bgAlignedRef.left === bgAlignedRef.right : true;
+
+  const isoEnergy = new Float32Array(nFrames);
+  const sortedVals: number[] = [];
+
+  for (let f = 0; f < nFrames; f++) {
+    const tSec = f * hopSec;
+    const oStart = Math.floor(tSec * origSr);
+    const oEnd = Math.min(origInput.left.length, oStart + winSamples);
+    if (oEnd - oStart <= 1) continue;
+
+    let oSum = 0;
+    let prevO = sameOrig ? origInput.left[oStart] : 0.5 * (origInput.left[oStart] + origInput.right[oStart]);
+    for (let i = oStart; i < oEnd; i++) {
+      const m = sameOrig ? origInput.left[i] : 0.5 * (origInput.left[i] + origInput.right[i]);
+      const e = m - 0.9 * prevO;
+      oSum += e * e;
+      prevO = m;
+    }
+    const oRms = Math.sqrt(oSum / (oEnd - oStart));
+
+    let bgRms = 0;
+    if (bgAlignedRef && bgLen > 4) {
+      const bStart = Math.floor((tSec + bgOffsetSec) * bgSr);
+      const bWin = Math.max(32, Math.round(0.02 * bgSr));
+      if (bStart >= 0 && bStart + 2 < bgLen) {
+        const bEnd = Math.min(bgLen, bStart + bWin);
+        let bSum = 0;
+        let prevB = sameBg ? bgAlignedRef.left[bStart] : 0.5 * (bgAlignedRef.left[bStart] + bgAlignedRef.right[bStart]);
+        for (let i = bStart; i < bEnd; i++) {
+          const m = sameBg ? bgAlignedRef.left[i] : 0.5 * (bgAlignedRef.left[i] + bgAlignedRef.right[i]);
+          const e = m - 0.9 * prevB;
+          bSum += e * e;
+          prevB = m;
+        }
+        bgRms = Math.sqrt(bSum / (bEnd - bStart));
+      }
+    }
+
+    const iso = Math.max(0, oRms - 0.75 * bgRms);
+    isoEnergy[f] = iso;
+    if (f % 4 === 0) sortedVals.push(iso);
+  }
+
+  if (sortedVals.length < 5) {
+    return smoothDuckEnvelope(targetGain, hopSec);
+  }
+
+  sortedVals.sort((a, b) => a - b);
+  const floor = Math.min(sortedVals[Math.floor(sortedVals.length * 0.15)] ?? 0, (sortedVals[Math.floor(sortedVals.length * 0.85)] ?? 0) * 0.35);
+  const high = sortedVals[Math.floor(sortedVals.length * 0.85)] ?? 0;
+  const thresh = Math.max(0.008, floor + (high - floor) * 0.24);
+  const lookFrames = Math.ceil(0.06 / hopSec);
+  const holdFrames = Math.ceil(0.18 / hopSec);
+
+  let hold = 0;
+  for (let f = 0; f < nFrames; f++) {
+    if (isoEnergy[f] >= thresh) {
+      hold = holdFrames;
+      const startLook = Math.max(0, f - lookFrames);
+      for (let k = startLook; k <= f; k++) {
+        targetGain[k] = Math.min(targetGain[k], duckVolume);
+      }
+    } else if (hold > 0) {
+      hold--;
+      targetGain[f] = Math.min(targetGain[f], duckVolume);
+    }
+  }
+
+  return smoothDuckEnvelope(targetGain, hopSec);
+}
+
+function renderPCMChunksToOutput(
+  input: StereoPCM,
   chunks: TimelineChunk[],
   totalOutputDuration: number,
-  segments: DubbingSegment[],
-  config: BackgroundAudioConfig,
-  targetSampleRate = 44100
+  offsetSec: number,
+  sustainFreezeBed: boolean,
+  targetSampleRate: number
 ): StereoPCM {
   const totalSamples = Math.max(1, Math.ceil(totalOutputDuration * targetSampleRate));
   const outL = new Float32Array(totalSamples);
   const outR = new Float32Array(totalSamples);
-
-  if (!config.enabled || bgInput.left.length === 0) {
+  if (input.left.length === 0) {
     return { left: outL, right: outR, sampleRate: targetSampleRate };
   }
 
-  const resampled = resampleStereoPCM(bgInput, targetSampleRate);
+  const resampled = resampleStereoPCM(input, targetSampleRate);
   const srcL = resampled.left;
   const srcR = resampled.right;
   const sr = targetSampleRate;
-  const offsetSamples = Math.round(config.syncOffsetSec * sr);
-  const overlapBase = Math.round(0.01 * sr); // 10ms unity-sum overlap crossfade across chunks
+  const offsetSamples = Math.round(offsetSec * sr);
+  const overlapBase = Math.round(0.01 * sr);
   let activePrevTail = 0;
 
-  for (let cIdx = 0; cIdx < chunks.length; cIdx++) {
-    const ch = chunks[cIdx];
+  const activeChunks =
+    chunks.length > 0
+      ? chunks
+      : [
+          {
+            index: 0,
+            kind: "normal" as const,
+            sourceStart: 0,
+            sourceEnd: totalOutputDuration,
+            speedFactor: 1.0,
+            freezeDuration: 0,
+            targetFrames: Math.round(totalOutputDuration * 30),
+            realizedDuration: totalOutputDuration,
+            outputStart: 0,
+            outputEnd: totalOutputDuration,
+          },
+        ];
+
+  for (let cIdx = 0; cIdx < activeChunks.length; cIdx++) {
+    const ch = activeChunks[cIdx];
     const outStart = Math.max(0, Math.round(ch.outputStart * sr));
     const outEnd = Math.min(totalSamples, Math.round(ch.outputEnd * sr));
     const chunkOutSamples = outEnd - outStart;
@@ -607,7 +724,7 @@ export function renderTimelineBackgroundTrack(
       continue;
     }
 
-    const nextCh = cIdx < chunks.length - 1 ? chunks[cIdx + 1] : undefined;
+    const nextCh = cIdx < activeChunks.length - 1 ? activeChunks[cIdx + 1] : undefined;
     const nextChunkLen = nextCh
       ? Math.max(0, Math.min(totalSamples, Math.round(nextCh.outputEnd * sr)) - Math.round(nextCh.outputStart * sr))
       : 0;
@@ -616,29 +733,48 @@ export function renderTimelineBackgroundTrack(
         ? Math.min(overlapBase, totalSamples - outEnd)
         : 0;
 
-    const bgStartSample = Math.round(ch.sourceStart * sr) + offsetSamples;
-    const bgEndSample = Math.round(ch.sourceEnd * sr) + offsetSamples;
+    const srcStartSample = Math.round(ch.sourceStart * sr) + offsetSamples;
+    const srcEndSample = Math.round(ch.sourceEnd * sr) + offsetSamples;
     const renderSamples = chunkOutSamples + outTail;
 
     let rendered: { left: Float32Array; right: Float32Array };
     if (ch.kind === "freeze") {
-      rendered = buildFreezeChunkChannels(
-        srcL,
-        srcR,
-        bgStartSample,
-        bgEndSample,
-        renderSamples,
-        bgEndSample,
-        sr
-      );
+      if (sustainFreezeBed) {
+        rendered = buildFreezeChunkChannels(
+          srcL,
+          srcR,
+          srcStartSample,
+          srcEndSample,
+          renderSamples,
+          srcEndSample,
+          sr
+        );
+      } else {
+        // Non-BG (original vocal stem): copy only pre-freeze segment cleanly, silence during hold
+        rendered = buildFreezeChunkChannels(
+          srcL,
+          srcR,
+          srcStartSample,
+          srcEndSample,
+          Math.max(1, srcEndSample - srcStartSample),
+          srcEndSample,
+          sr
+        );
+        const trimL = new Float32Array(renderSamples);
+        const trimR = new Float32Array(renderSamples);
+        const copyLen = Math.min(renderSamples, rendered.left.length);
+        trimL.set(rendered.left.subarray(0, copyLen));
+        trimR.set(rendered.right.subarray(0, copyLen));
+        rendered = { left: trimL, right: trimR };
+      }
     } else {
       const rate = ch.kind === "speed" ? Math.max(0.25, ch.speedFactor) : 1.0;
       const tailSrc = Math.round(outTail * rate);
       rendered = timeStretchWSOLAChannels(
         srcL,
         srcR,
-        bgStartSample,
-        bgEndSample + tailSrc,
+        srcStartSample,
+        srcEndSample + tailSrc,
         renderSamples,
         sr
       );
@@ -660,15 +796,15 @@ export function renderTimelineBackgroundTrack(
     activePrevTail = outTail;
   }
 
-  // Handle trailing audio after last chunk up to totalOutputDuration if any
+  // Trailing samples after last chunk up to totalSamples
   const lastChunkEndSample =
-    chunks.length > 0
-      ? Math.round(chunks[chunks.length - 1].outputEnd * sr)
+    activeChunks.length > 0
+      ? Math.round(activeChunks[activeChunks.length - 1].outputEnd * sr)
       : 0;
   if (lastChunkEndSample < totalSamples) {
     const lastSrcEnd =
-      chunks.length > 0
-        ? Math.round(chunks[chunks.length - 1].sourceEnd * sr) + offsetSamples
+      activeChunks.length > 0
+        ? Math.round(activeChunks[activeChunks.length - 1].sourceEnd * sr) + offsetSamples
         : offsetSamples;
     const rem = totalSamples - lastChunkEndSample;
     for (let i = 0; i < rem; i++) {
@@ -680,29 +816,113 @@ export function renderTimelineBackgroundTrack(
     }
   }
 
-  // Apply smooth auto-ducking gain curve
-  const hopSec = 0.01;
-  const hopSamples = Math.round(hopSec * sr);
-  const env = buildSpeechAutoDuckEnvelope(
-    segments,
+  return { left: outL, right: outR, sampleRate: sr };
+}
+
+/**
+ * Render the complete timeline-synchronized UVR background audio track matching every
+ * Normal, Speed-Up (WSOLA pitch-preserved), and Freeze+Zoom (ambient bed sustained) chunk
+ * in output timeline coordinates, with automatic ducking under dubbed TTS OR pre-dubbed dialogue.
+ */
+export function renderTimelineBackgroundTrack(
+  bgInput: StereoPCM,
+  chunks: TimelineChunk[],
+  totalOutputDuration: number,
+  segments: DubbingSegment[],
+  config: BackgroundAudioConfig,
+  targetSampleRate = 44100,
+  origAudioForAutoDuck?: StereoPCM
+): StereoPCM {
+  const totalSamples = Math.max(1, Math.ceil(totalOutputDuration * targetSampleRate));
+  if (!config.enabled || bgInput.left.length === 0) {
+    return {
+      left: new Float32Array(totalSamples),
+      right: new Float32Array(totalSamples),
+      sampleRate: targetSampleRate,
+    };
+  }
+
+  const out = renderPCMChunksToOutput(
+    bgInput,
     chunks,
     totalOutputDuration,
-    config.volume,
-    config.duckVolume,
-    hopSec
+    config.syncOffsetSec,
+    true,
+    targetSampleRate
   );
 
-  for (let i = 0; i < totalSamples; i++) {
+  const hopSec = 0.01;
+  const hopSamples = Math.round(hopSec * targetSampleRate);
+  const hasTtsAudio = segments.some((s) => Boolean(s.audioBuffer));
+
+  const env = hasTtsAudio
+    ? buildSpeechAutoDuckEnvelope(
+        segments,
+        chunks,
+        totalOutputDuration,
+        config.volume,
+        config.duckVolume,
+        hopSec
+      )
+    : origAudioForAutoDuck
+    ? buildAcousticDuckEnvelope(
+        origAudioForAutoDuck,
+        bgInput,
+        config.syncOffsetSec,
+        totalOutputDuration,
+        config.volume,
+        config.duckVolume,
+        hopSec
+      )
+    : new Float32Array(Math.max(1, Math.ceil(totalOutputDuration / hopSec))).fill(
+        config.volume
+      );
+
+  for (let i = 0; i < out.left.length; i++) {
     const fPos = i / hopSamples;
     const f0 = Math.min(env.length - 1, Math.floor(fPos));
     const f1 = Math.min(env.length - 1, f0 + 1);
     const frac = fPos - f0;
     const gain = env[f0] + (env[f1] - env[f0]) * frac;
-    outL[i] *= gain;
-    outR[i] *= gain;
+    out.left[i] *= gain;
+    out.right[i] *= gain;
   }
 
-  return { left: outL, right: outR, sampleRate: sr };
+  return out;
+}
+
+/**
+ * Render the uploaded media's own audio track onto the output timeline (used when mixing
+ * pre-dubbed videos with UVR BG or keeping partial original room ambience).
+ */
+export function renderTimelineOriginalTrack(
+  origInput: StereoPCM,
+  chunks: TimelineChunk[],
+  totalOutputDuration: number,
+  volume: number,
+  targetSampleRate = 44100
+): StereoPCM {
+  const totalSamples = Math.max(1, Math.ceil(totalOutputDuration * targetSampleRate));
+  if (volume <= 0.005 || origInput.left.length === 0) {
+    return {
+      left: new Float32Array(totalSamples),
+      right: new Float32Array(totalSamples),
+      sampleRate: targetSampleRate,
+    };
+  }
+  const out = renderPCMChunksToOutput(
+    origInput,
+    chunks,
+    totalOutputDuration,
+    0,
+    false,
+    targetSampleRate
+  );
+  for (let i = 0; i < out.left.length; i++) {
+    out.left[i] *= volume;
+    out.right[i] *= volume;
+  }
+  return out;
 }
 
 /**

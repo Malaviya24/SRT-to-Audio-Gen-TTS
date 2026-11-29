@@ -316,7 +316,7 @@ export default function TopBar({
         <div className="relative" ref={exportDropdownRef}>
           <button
             onClick={() => setExportOpen((o) => !o)}
-            disabled={(!hasMedia && !hasSegments) || isExporting}
+            disabled={(!hasMedia && !hasSegments && !bgAudioName) || isExporting}
             className="apple-btn flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold
                        bg-gradient-to-b from-[#2E94FF] to-[#0A84FF] text-white
                        shadow-[0_2px_12px_rgba(10,132,255,0.35),inset_0_1px_0_rgba(255,255,255,0.25)]
@@ -339,8 +339,8 @@ export default function TopBar({
               className="animate-apple-slide apple-modal absolute right-0 top-full mt-2 rounded-xl overflow-hidden z-50 min-w-[240px] p-1"
             >
               <button
-                onClick={() => hasMedia && handleExport("wav")}
-                disabled={!hasMedia}
+                onClick={() => (hasMedia || hasSegments || Boolean(bgAudioName)) && handleExport("wav")}
+                disabled={!hasMedia && !hasSegments && !bgAudioName}
                 className="apple-btn w-full text-left px-3 py-2 rounded-lg text-xs text-[#F5F5F7]
                            hover:bg-[#0A84FF]/20 flex items-center gap-2
                            disabled:opacity-40 disabled:cursor-not-allowed"
