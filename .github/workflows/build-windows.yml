@@ -28,6 +28,8 @@ jobs:
         run: node scripts/build-windows.mjs
         env:
           ELECTRON_BUILD: "1"
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Upload Windows Installers Artifact
         uses: actions/upload-artifact@v4
@@ -40,6 +42,7 @@ jobs:
         with:
           tag_name: latest-windows
           name: DubStudio Windows PC App (Latest)
+          overwrite: true
           body: |
             ## DubStudio for Windows PC (64-bit)
 

@@ -1,6 +1,7 @@
 {
   "appId": "com.malaviya.dubstudio",
   "productName": "DubStudio",
+  "publish": null,
   "directories": {
     "output": "dist-electron"
   },
