@@ -735,8 +735,16 @@ export default function Home() {
         }
         setStatusMessage("Export complete!");
         setStatusType("success");
-      } catch (err: any) {
-        setStatusMessage("Export failed: " + err.message);
+      } catch (err: unknown) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : typeof (err as any)?.message === "string"
+            ? (err as any).message
+            : typeof err === "string"
+            ? err
+            : JSON.stringify(err) || "Unknown export error";
+        setStatusMessage("Export failed: " + msg);
         setStatusType("error");
       } finally {
         setIsExporting(false);

@@ -18,19 +18,11 @@ if (!sourceDir) {
 
 fs.mkdirSync(destDir, { recursive: true });
 
-for (const file of ["ffmpeg-core.js", "ffmpeg-core.wasm", "ffmpeg-core.worker.js"]) {
+for (const file of ["ffmpeg-core.js", "ffmpeg-core.wasm"]) {
   const src = path.join(sourceDir, file);
   const dst = path.join(destDir, file);
   if (fs.existsSync(src)) {
     fs.copyFileSync(src, dst);
     console.log(`[copy-ffmpeg] Copied ${file} -> public/ffmpeg/${file}`);
   }
-}
-
-// Copy @ffmpeg/ffmpeg worker script (814.ffmpeg.js)
-const ffmpegWorkerSrc = path.join(root, "node_modules", "@ffmpeg", "ffmpeg", "dist", "umd", "814.ffmpeg.js");
-const ffmpegWorkerDst = path.join(destDir, "ffmpeg-worker.js");
-if (fs.existsSync(ffmpegWorkerSrc)) {
-  fs.copyFileSync(ffmpegWorkerSrc, ffmpegWorkerDst);
-  console.log(`[copy-ffmpeg] Copied 814.ffmpeg.js -> public/ffmpeg/ffmpeg-worker.js`);
 }

@@ -21,16 +21,13 @@ export async function loadFFmpeg(): Promise<FFmpeg> {
     await ffmpeg.load({
       coreURL: await toBlobURL(`${localBase}/ffmpeg-core.js`, "text/javascript"),
       wasmURL: await toBlobURL(`${localBase}/ffmpeg-core.wasm`, "application/wasm"),
-      classWorkerURL: await toBlobURL(`${localBase}/ffmpeg-worker.js`, "text/javascript"),
     });
   } catch (localErr) {
     console.warn("[FFmpeg] Local load failed, falling back to CDN:", localErr);
     const cdnCore = "https://unpkg.com/@ffmpeg/core@0.12.10/dist/umd";
-    const cdnWorker = "https://unpkg.com/@ffmpeg/ffmpeg@0.12.15/dist/umd/814.ffmpeg.js";
     await ffmpeg.load({
       coreURL: await toBlobURL(`${cdnCore}/ffmpeg-core.js`, "text/javascript"),
       wasmURL: await toBlobURL(`${cdnCore}/ffmpeg-core.wasm`, "application/wasm"),
-      classWorkerURL: await toBlobURL(cdnWorker, "text/javascript"),
     });
   }
 
