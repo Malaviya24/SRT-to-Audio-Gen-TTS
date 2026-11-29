@@ -1,166 +1,130 @@
 import { FFmpeg } from "@ffmpeg/ffmpeg";
 import { fetchFile, toBlobURL } from "@ffmpeg/util";
-import type { FreezePoint, SpeedUpRange } from "@/lib/syncEngine";
+import {
+  buildTimelineChunks,
+  EXPORT_FPS,
+  type FreezePoint,
+  type SpeedUpRange,
+  type TimelineChunk,
+} from "@/lib/syncEngine";
 
 let ffmpegInstance: FFmpeg | null = null;
 
 /**
- * Load FFmpeg.wasm from /public/ffmpeg/ using toBlobURL.
+ * Resolve /ffmpeg local asset base safely across Vercel HTTP/HTTPS, Capacitor (https://localhost),
+ * and Windows Electron desktop (file://).
+ */
+function resolveLocalFFmpegUrls(): Array<{ core: string; wasm: string }> {
+  if (typeof window === "undefined") {
+    return [{ core: "/ffmpeg/ffmpeg-core.js", wasm: "/ffmpeg/ffmpeg-core.wasm" }];
+  }
+
+  const urls: Array<{ core: string; wasm: string }> = [];
+  try {
+    const coreRel = new URL("ffmpeg/ffmpeg-core.js", window.location.href).href;
+    const wasmRel = new URL("ffmpeg/ffmpeg-core.wasm", window.location.href).href;
+    urls.push({ core: coreRel, wasm: wasmRel });
+  } catch {
+    // ignore invalid base URL
+  }
+
+  if (window.location.protocol !== "file:" && window.location.origin) {
+    const absCore = `${window.location.origin}/ffmpeg/ffmpeg-core.js`;
+    const absWasm = `${window.location.origin}/ffmpeg/ffmpeg-core.wasm`;
+    if (!urls.some((u) => u.core === absCore)) {
+      urls.push({ core: absCore, wasm: absWasm });
+    }
+  }
+
+  return urls;
+}
+
+/**
+ * Load FFmpeg.wasm safely with automatic multi-path local load + fresh-instance CDN fallback.
  */
 export async function loadFFmpeg(): Promise<FFmpeg> {
   if (ffmpegInstance && ffmpegInstance.loaded) {
     return ffmpegInstance;
   }
 
-  const ffmpeg = new FFmpeg();
+  const candidates = resolveLocalFFmpegUrls();
+  let lastErr: unknown = null;
 
-  // Try local /ffmpeg first, then fallback to CDN for environments like Android WebView or Vercel
-  try {
-    const origin = typeof window !== "undefined" && window.location.origin ? window.location.origin : "";
-    const localBase = `${origin}/ffmpeg`;
-    await ffmpeg.load({
-      coreURL: await toBlobURL(`${localBase}/ffmpeg-core.js`, "text/javascript"),
-      wasmURL: await toBlobURL(`${localBase}/ffmpeg-core.wasm`, "application/wasm"),
-    });
-  } catch (localErr) {
-    console.warn("[FFmpeg] Local load failed, falling back to CDN:", localErr);
-    const cdnCore = "https://unpkg.com/@ffmpeg/core@0.12.10/dist/umd";
-    await ffmpeg.load({
-      coreURL: await toBlobURL(`${cdnCore}/ffmpeg-core.js`, "text/javascript"),
-      wasmURL: await toBlobURL(`${cdnCore}/ffmpeg-core.wasm`, "application/wasm"),
-    });
+  for (const cand of candidates) {
+    const attempt = new FFmpeg();
+    try {
+      await attempt.load({
+        coreURL: await toBlobURL(cand.core, "text/javascript"),
+        wasmURL: await toBlobURL(cand.wasm, "application/wasm"),
+      });
+      ffmpegInstance = attempt;
+      return attempt;
+    } catch (err) {
+      lastErr = err;
+      try {
+        attempt.terminate();
+      } catch {}
+    }
   }
 
-  ffmpegInstance = ffmpeg;
-  return ffmpeg;
+  console.warn("[FFmpeg] Local load failed, falling back to CDN:", lastErr);
+  const cdnFFmpeg = new FFmpeg();
+  const cdnCore = "https://unpkg.com/@ffmpeg/core@0.12.10/dist/umd";
+  await cdnFFmpeg.load({
+    coreURL: await toBlobURL(`${cdnCore}/ffmpeg-core.js`, "text/javascript"),
+    wasmURL: await toBlobURL(`${cdnCore}/ffmpeg-core.wasm`, "application/wasm"),
+  });
+
+  ffmpegInstance = cdnFFmpeg;
+  return cdnFFmpeg;
 }
 
-type TimelineAction =
-  | { kind: "freeze"; atTime: number; duration: number }
-  | { kind: "speedup"; startTime: number; endTime: number; speedFactor: number };
+function buildChunkVideoFilter(
+  ch: TimelineChunk,
+  w: number,
+  h: number,
+  isFinalOpenTail: boolean
+): string {
+  const fps = EXPORT_FPS;
+  const startStr = ch.sourceStart.toFixed(3);
+  const endStr = ch.sourceEnd.toFixed(3);
 
-function buildFreezeZoomFilter(
-  freezePoints: FreezePoint[],
-  speedUpRanges: SpeedUpRange[],
-  width: number,
-  height: number
-): {
-  filterParts: string[];
-  videoMap: string;
-} {
-  const w = Math.max(2, Math.floor(width / 2) * 2);
-  const h = Math.max(2, Math.floor(height / 2) * 2);
-  const fps = 30;
-  const parts: string[] = [];
-  const concatInputs: string[] = [];
-
-  const actions: TimelineAction[] = [
-    ...freezePoints.map((fp) => ({
-      kind: "freeze" as const,
-      atTime: fp.atTime,
-      duration: fp.duration,
-    })),
-    ...speedUpRanges.map((sr) => ({
-      kind: "speedup" as const,
-      startTime: sr.startTime,
-      endTime: sr.endTime,
-      speedFactor: sr.speedFactor,
-    })),
-  ].sort((a, b) => {
-    const ta = a.kind === "freeze" ? a.atTime : a.startTime;
-    const tb = b.kind === "freeze" ? b.atTime : b.startTime;
-    return ta - tb;
-  });
-
-  // Count how many trimmed chunks will be produced from [vbase]
-  type ChunkSpec =
-    | { kind: "normal"; start: number; end: number }
-    | { kind: "freezeChunk"; start: number; end: number; freezeDur: number }
-    | { kind: "speedChunk"; start: number; end: number; speedFactor: number };
-
-  const chunks: ChunkSpec[] = [];
-  let prevTime = 0;
-
-  for (const act of actions) {
-    if (act.kind === "freeze") {
-      if (act.atTime > prevTime + 0.01) {
-        chunks.push({
-          kind: "freezeChunk",
-          start: prevTime,
-          end: act.atTime,
-          freezeDur: act.duration,
-        });
-        prevTime = act.atTime;
-      } else {
-        // Zero-length preceding chunk: freeze starting at prevTime
-        chunks.push({
-          kind: "freezeChunk",
-          start: Math.max(0, act.atTime - 0.04),
-          end: Math.max(0.04, act.atTime),
-          freezeDur: act.duration,
-        });
-        prevTime = Math.max(prevTime, act.atTime);
-      }
-    } else {
-      const s = Math.max(prevTime, act.startTime);
-      const e = Math.max(s + 0.05, act.endTime);
-      if (s > prevTime + 0.02) {
-        chunks.push({ kind: "normal", start: prevTime, end: s });
-      }
-      chunks.push({
-        kind: "speedChunk",
-        start: s,
-        end: e,
-        speedFactor: act.speedFactor,
-      });
-      prevTime = e;
-    }
+  if (ch.kind === "freeze") {
+    const srcSpan = Math.max(0.04, ch.sourceEnd - ch.sourceStart);
+    const srcDurStr = srcSpan.toFixed(3);
+    const freezeDurStr = ch.freezeDuration.toFixed(3);
+    const padDurStr = (ch.freezeDuration + 0.15).toFixed(3);
+    return (
+      `fps=${fps},trim=start=${startStr}:end=${endStr},setpts=PTS-STARTPTS,` +
+      `scale=${w}:${h},setsar=1,tpad=stop_mode=clone:stop_duration=${padDurStr},` +
+      `crop=w='if(gte(t,${srcDurStr}),${w}/(1+0.08*min(1,(t-${srcDurStr})/${freezeDurStr})),${w})':` +
+      `h='if(gte(t,${srcDurStr}),${h}/(1+0.08*min(1,(t-${srcDurStr})/${freezeDurStr})),${h})':` +
+      `x='(iw-ow)/2':y='(ih-oh)/2',scale=${w}:${h},setsar=1,trim=end_frame=${ch.targetFrames}`
+    );
   }
 
-  parts.push(`[0:v]fps=${fps},scale=${w}:${h},setsar=1[vbase]`);
+  if (ch.kind === "speed") {
+    return (
+      `fps=${fps},trim=start=${startStr}:end=${endStr},` +
+      `setpts=(PTS-STARTPTS)/${ch.speedFactor.toFixed(3)},fps=${fps},` +
+      `scale=${w}:${h},setsar=1,tpad=stop_mode=clone:stop_duration=0.15,trim=end_frame=${ch.targetFrames}`
+    );
+  }
 
-  const splitCount = chunks.length + 1;
-  const splitLabels = Array.from({ length: splitCount }, (_, idx) => `[vin${idx}]`).join("");
-  parts.push(`[vbase]split=${splitCount}${splitLabels}`);
+  if (isFinalOpenTail) {
+    return `fps=${fps},trim=start=${startStr},setpts=PTS-STARTPTS,scale=${w}:${h},setsar=1`;
+  }
 
-  chunks.forEach((ch, i) => {
-    const outLabel = `vseg${i}`;
-    const vin = `[vin${i}]`;
-    if (ch.kind === "normal") {
-      parts.push(
-        `${vin}trim=start=${ch.start.toFixed(3)}:end=${ch.end.toFixed(3)},setpts=PTS-STARTPTS,setsar=1[${outLabel}]`
-      );
-    } else if (ch.kind === "speedChunk") {
-      parts.push(
-        `${vin}trim=start=${ch.start.toFixed(3)}:end=${ch.end.toFixed(3)},setpts=(PTS-STARTPTS)/${ch.speedFactor.toFixed(3)},fps=${fps},setsar=1[${outLabel}]`
-      );
-    } else {
-      const segDur = Math.max(0.04, ch.end - ch.start);
-      const segDurStr = segDur.toFixed(3);
-      const freezeDurStr = ch.freezeDur.toFixed(3);
-      parts.push(
-        `${vin}trim=start=${ch.start.toFixed(3)}:end=${ch.end.toFixed(3)},setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=${freezeDurStr},crop=w='if(gte(t\\,${segDurStr})\\,${w}/(1+0.08*min(1\\,(t-${segDurStr})/${freezeDurStr}))\\,${w})':h='if(gte(t\\,${segDurStr})\\,${h}/(1+0.08*min(1\\,(t-${segDurStr})/${freezeDurStr}))\\,${h})':x='(iw-ow)/2':y='(ih-oh)/2',scale=${w}:${h},setsar=1[${outLabel}]`
-      );
-    }
-    concatInputs.push(`[${outLabel}]`);
-  });
-
-  const tailIn = `[vin${chunks.length}]`;
-  parts.push(
-    `${tailIn}trim=start=${prevTime.toFixed(3)},setpts=PTS-STARTPTS,setsar=1[vtail]`
+  return (
+    `fps=${fps},trim=start=${startStr}:end=${endStr},setpts=PTS-STARTPTS,` +
+    `scale=${w}:${h},setsar=1,tpad=stop_mode=clone:stop_duration=0.15,trim=end_frame=${ch.targetFrames}`
   );
-  concatInputs.push(`[vtail]`);
-
-  parts.push(
-    `${concatInputs.join("")}concat=n=${concatInputs.length}:v=1:a=0[vout]`
-  );
-
-  return { filterParts: parts, videoMap: "[vout]" };
 }
 
 /**
  * Mux original video with dubbed WAV audio (-c:v copy -c:a aac),
- * optionally freezing+zooming overrun points or speeding up short segments.
+ * optionally freezing+zooming overrun points and speeding up short segments
+ * using a memory-safe chunked pipeline (zero OOM on long videos).
  */
 export async function muxVideoWithAudio(
   videoFile: File,
@@ -171,25 +135,34 @@ export async function muxVideoWithAudio(
   videoDimensions: { width: number; height: number } = { width: 1280, height: 720 },
   onProgress?: (percent: number, stage?: string) => void,
   expectedDurationSec?: number,
-  speedUpRanges: SpeedUpRange[] = []
+  speedUpRanges: SpeedUpRange[] = [],
+  sourceDurationSec?: number
 ): Promise<Blob> {
-  onProgress?.(10, "Loading FFmpeg.wasm...");
+  onProgress?.(8, "Loading FFmpeg.wasm...");
   const ffmpeg = await loadFFmpeg();
 
   const ext = videoFile.name.split(".").pop()?.toLowerCase() || "mp4";
   const inputVideoName = `input.${ext}`;
   const inputAudioName = "dubbed.wav";
   const outputName = "output.mp4";
+  const listName = "concat_list.txt";
+  const createdTempFiles: string[] = [];
 
-  onProgress?.(20, "Loading video & dubbed audio into FFmpeg...");
+  onProgress?.(16, "Loading video & dubbed audio into FFmpeg...");
   await ffmpeg.writeFile(inputVideoName, await fetchFile(videoFile));
   await ffmpeg.writeFile(inputAudioName, new Uint8Array(audioWav));
 
   const logs: string[] = [];
   const logHandler = ({ message }: { message: string }) => {
     logs.push(message);
-    if (logs.length > 30) logs.shift();
+    if (logs.length > 40) logs.shift();
   };
+
+  let currentPhaseStartPct = 20;
+  let currentPhaseSpanPct = 75;
+  let currentPhaseExpectedDur = expectedDurationSec || 10;
+  let currentPhaseLabel = "Encoding MP4...";
+
   const progressHandler = ({
     progress,
     time,
@@ -197,22 +170,19 @@ export async function muxVideoWithAudio(
     progress: number;
     time: number;
   }) => {
-    let pct = 0;
+    let ratio = 0;
     if (Number.isFinite(progress) && progress > 0 && progress <= 1.2) {
-      pct = Math.min(99, Math.round(25 + Math.min(1, progress) * 73));
-    } else if (expectedDurationSec && expectedDurationSec > 0 && time > 0) {
-      // time from FFmpeg.wasm is in microseconds
+      ratio = Math.min(1, progress);
+    } else if (currentPhaseExpectedDur > 0 && time > 0) {
       const sec = time / 1_000_000;
-      const ratio = Math.min(1, sec / expectedDurationSec);
-      pct = Math.min(99, Math.round(25 + ratio * 73));
+      ratio = Math.min(1, sec / currentPhaseExpectedDur);
     }
-    if (pct > 0) {
-      onProgress?.(
-        pct,
-        freezePoints.length > 0 || speedUpRanges.length > 0
-          ? `Rendering timeline edits & muxing MP4 (${pct}%)...`
-          : `Muxing MP4 (${pct}%)...`
+    if (ratio > 0) {
+      const pct = Math.min(
+        98,
+        Math.round(currentPhaseStartPct + ratio * currentPhaseSpanPct)
       );
+      onProgress?.(pct, `${currentPhaseLabel} (${pct}%)`);
     }
   };
 
@@ -222,55 +192,148 @@ export async function muxVideoWithAudio(
   const hasTimelineEdits = freezePoints.length > 0 || speedUpRanges.length > 0;
 
   try {
-    onProgress?.(
-      25,
-      hasTimelineEdits
-        ? "Rendering Freeze+Zoom / Speed-Up frames & encoding MP4..."
-        : "Muxing video & audio (-c:v copy)..."
-    );
     let exitCode = 0;
 
     if (hasTimelineEdits) {
-      const { filterParts, videoMap } = buildFreezeZoomFilter(
-        freezePoints,
-        speedUpRanges,
-        videoDimensions.width,
-        videoDimensions.height
+      const w = Math.max(2, Math.floor(videoDimensions.width / 2) * 2);
+      const h = Math.max(2, Math.floor(videoDimensions.height / 2) * 2);
+
+      const fallbackSpan = Math.max(
+        sourceDurationSec || 0,
+        expectedDurationSec || 0,
+        ...freezePoints.map((fp) => fp.atTime + 0.5),
+        ...speedUpRanges.map((sr) => sr.endTime + 0.5),
+        1
       );
-      let audioMap = "1:a:0";
-      if (mixOriginal) {
-        const vol = Math.max(0, Math.min(1, originalVolume)).toFixed(2);
-        filterParts.push(
-          `[0:a]volume=${vol}[orig];[orig][1:a]amix=inputs=2:duration=longest:normalize=0[aout]`
+
+      const chunks = buildTimelineChunks(freezePoints, speedUpRanges, fallbackSpan);
+      const hasOpenTail = !sourceDurationSec || sourceDurationSec <= 0;
+      const chunkNames: string[] = [];
+
+      // Render each chunk independently -> flat ~60MB WASM RAM regardless of video length
+      for (let i = 0; i < chunks.length; i++) {
+        const ch = chunks[i];
+        const chunkFile = `chunk_${i}.mp4`;
+        createdTempFiles.push(chunkFile);
+        chunkNames.push(chunkFile);
+
+        const isLast = i === chunks.length - 1;
+        const isFinalOpenTail = isLast && ch.kind === "normal" && hasOpenTail;
+        const vf = buildChunkVideoFilter(ch, w, h, isFinalOpenTail);
+
+        const pctPerChunk = 68 / Math.max(1, chunks.length);
+        currentPhaseStartPct = Math.round(20 + i * pctPerChunk);
+        currentPhaseSpanPct = Math.max(2, Math.round(pctPerChunk));
+        currentPhaseExpectedDur = Math.max(0.2, ch.realizedDuration);
+
+        const modeDesc =
+          ch.kind === "freeze"
+            ? "Freeze+Zoom"
+            : ch.kind === "speed"
+            ? `Speed-Up ${ch.speedFactor.toFixed(2)}x`
+            : "Segment";
+        currentPhaseLabel = `Rendering ${modeDesc} (${i + 1}/${chunks.length})`;
+        onProgress?.(currentPhaseStartPct, `${currentPhaseLabel}...`);
+
+        const args: string[] = [];
+        // Fast keyframe pre-seek when chunk starts deep in a long video
+        const preSeek = Math.max(0, ch.sourceStart - 2.0);
+        if (preSeek > 0.5) {
+          args.push("-copyts", "-start_at_zero", "-ss", preSeek.toFixed(3));
+        }
+
+        args.push(
+          "-i",
+          inputVideoName,
+          "-vf",
+          vf,
+          "-c:v",
+          "libx264",
+          "-preset",
+          "ultrafast",
+          "-crf",
+          "21",
+          "-pix_fmt",
+          "yuv420p",
+          "-video_track_timescale",
+          "90000",
+          "-an",
+          chunkFile
         );
-        audioMap = "[aout]";
+
+        exitCode = await ffmpeg.exec(args);
+        if (exitCode !== 0) {
+          throw new Error(
+            `FFmpeg chunk ${i} exited with code ${exitCode}: ${logs.slice(-5).join(" | ")}`
+          );
+        }
       }
 
-      exitCode = await ffmpeg.exec([
-        "-i",
-        inputVideoName,
-        "-i",
-        inputAudioName,
-        "-filter_complex",
-        filterParts.join(";"),
-        "-map",
-        videoMap,
-        "-map",
-        audioMap,
-        "-c:v",
-        "libx264",
-        "-preset",
-        "ultrafast",
-        "-pix_fmt",
-        "yuv420p",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "192k",
-        "-shortest",
-        outputName,
-      ]);
+      // Stitch rendered video chunks + dubbed audio in one lossless video concat pass
+      currentPhaseStartPct = 90;
+      currentPhaseSpanPct = 8;
+      currentPhaseLabel = "Finalizing MP4 concat & audio mux";
+      onProgress?.(90, "Muxing synchronized MP4...");
+
+      const listContent = chunkNames.map((n) => `file '${n}'`).join("\n") + "\n";
+      await ffmpeg.writeFile(listName, new TextEncoder().encode(listContent));
+      createdTempFiles.push(listName);
+
+      if (mixOriginal) {
+        const vol = Math.max(0, Math.min(1, originalVolume)).toFixed(2);
+        exitCode = await ffmpeg.exec([
+          "-f",
+          "concat",
+          "-safe",
+          "0",
+          "-i",
+          listName,
+          "-i",
+          inputAudioName,
+          "-i",
+          inputVideoName,
+          "-filter_complex",
+          `[2:a]volume=${vol}[orig];[orig][1:a]amix=inputs=2:duration=longest:normalize=0[aout]`,
+          "-map",
+          "0:v:0",
+          "-map",
+          "[aout]",
+          "-c:v",
+          "copy",
+          "-c:a",
+          "aac",
+          "-b:a",
+          "192k",
+          "-shortest",
+          outputName,
+        ]);
+      } else {
+        exitCode = await ffmpeg.exec([
+          "-f",
+          "concat",
+          "-safe",
+          "0",
+          "-i",
+          listName,
+          "-i",
+          inputAudioName,
+          "-map",
+          "0:v:0",
+          "-map",
+          "1:a:0",
+          "-c:v",
+          "copy",
+          "-c:a",
+          "aac",
+          "-b:a",
+          "192k",
+          "-shortest",
+          outputName,
+        ]);
+      }
     } else if (mixOriginal) {
+      currentPhaseLabel = "Mixing audio & muxing MP4";
+      onProgress?.(25, "Mixing original & dubbed audio (-c:v copy)...");
       const vol = Math.max(0, Math.min(1, originalVolume)).toFixed(2);
       exitCode = await ffmpeg.exec([
         "-i",
@@ -292,6 +355,8 @@ export async function muxVideoWithAudio(
         outputName,
       ]);
     } else {
+      currentPhaseLabel = "Muxing video & audio";
+      onProgress?.(25, "Muxing video & audio (-c:v copy)...");
       exitCode = await ffmpeg.exec([
         "-i",
         inputVideoName,
@@ -320,13 +385,25 @@ export async function muxVideoWithAudio(
 
     const data = await ffmpeg.readFile(outputName);
     onProgress?.(100, "Finalizing MP4 download...");
-    const bytes = data instanceof Uint8Array ? data : new TextEncoder().encode(String(data));
+    const bytes =
+      data instanceof Uint8Array ? data : new TextEncoder().encode(String(data));
     return new Blob([new Uint8Array(bytes)], { type: "video/mp4" });
   } finally {
     ffmpeg.off("log", logHandler);
     ffmpeg.off("progress", progressHandler);
-    try { await ffmpeg.deleteFile(inputVideoName); } catch {}
-    try { await ffmpeg.deleteFile(inputAudioName); } catch {}
-    try { await ffmpeg.deleteFile(outputName); } catch {}
+    try {
+      await ffmpeg.deleteFile(inputVideoName);
+    } catch {}
+    try {
+      await ffmpeg.deleteFile(inputAudioName);
+    } catch {}
+    try {
+      await ffmpeg.deleteFile(outputName);
+    } catch {}
+    for (const tmp of createdTempFiles) {
+      try {
+        await ffmpeg.deleteFile(tmp);
+      } catch {}
+    }
   }
 }

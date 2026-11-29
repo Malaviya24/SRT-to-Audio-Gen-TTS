@@ -1,40 +1,125 @@
 import type { DubbingSegment, AudioWaveformAnalysis } from "@/types/dubbing";
 
 /**
- * Deep Audio Waveform Analyzer
- * Analyzes original audio waveforms to extract voice activity, speech durations,
- * leading/trailing silences, and energy envelopes using fast client-side VAD.
+ * Two-Pass Global-Calibrated Deep Acoustic Waveform Analyzer
+ *
+ * Pass 1: Calibrates background noise / BGM floor across the entire media AudioBuffer
+ * using high-pass vocal pre-emphasis (so bass BGM / continuous-speech segments don't
+ * corrupt the local noise threshold).
+ *
+ * Pass 2: Runs 10ms hysteresis Voice Activity Detection (VAD) on each segment window
+ * to pinpoint exact voice onset, offset, active spoken duration, leading intro pause,
+ * and trailing visual pause.
  */
 
+export interface GlobalAudioProfile {
+  noiseFloorRMS: number;
+  speechFloorRMS: number;
+  voiceThreshold: number;
+}
+
 export interface SegmentWaveformMetrics {
-  segmentId: number;
-  origSpeechStart: number;
-  origSpeechEnd: number;
-  origSpeechDuration: number;
-  origSilenceBefore: number;
-  origSilenceAfter: number;
-  origAvgRMS: number;
-  hasVoiceActivity: boolean;
+  speechStart: number;
+  speechEnd: number;
+  speechDuration: number;
+  activeSpeechDur: number;
+  leadingSilence: number;
+  silenceAfter: number;
+  avgRMS: number;
+  hasVoice: boolean;
 }
 
 /**
- * Analyze an AudioBuffer within a given time range [startTime, endTime].
- * Uses short-time RMS energy with an adaptive noise floor to detect
- * actual speech boundaries and silence intervals.
+ * Mix stereo -> mono sample helper with optional 1st-order vocal pre-emphasis.
+ */
+function computeFrameVocalRMS(
+  ch0: Float32Array,
+  ch1: Float32Array | null,
+  startIdx: number,
+  frameSize: number,
+  bufLen: number
+): { rawRMS: number; vocalRMS: number } {
+  const limit = Math.min(frameSize, bufLen - startIdx);
+  if (limit <= 1) return { rawRMS: 0, vocalRMS: 0 };
+
+  let sumSq = 0;
+  let vocalSumSq = 0;
+  let prevSample =
+    ch1 !== null
+      ? 0.5 * (ch0[startIdx] + ch1[startIdx])
+      : ch0[startIdx];
+
+  for (let i = 0; i < limit; i++) {
+    const idx = startIdx + i;
+    const sample = ch1 !== null ? 0.5 * (ch0[idx] + ch1[idx]) : ch0[idx];
+    sumSq += sample * sample;
+    // Pre-emphasis filter suppresses low-frequency rumble/music & highlights vocal formants
+    const emph = sample - 0.92 * prevSample;
+    vocalSumSq += emph * emph;
+    prevSample = sample;
+  }
+
+  return {
+    rawRMS: Math.sqrt(sumSq / limit),
+    vocalRMS: Math.sqrt(vocalSumSq / limit),
+  };
+}
+
+/**
+ * Pass 1: Sample windows across the entire track to calibrate noise floor & speech gate.
+ */
+export function calibrateGlobalAudioProfile(
+  audioBuffer: AudioBuffer
+): GlobalAudioProfile {
+  const sampleRate = audioBuffer.sampleRate;
+  const ch0 = audioBuffer.getChannelData(0);
+  const ch1 = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : null;
+
+  const frameSize = Math.max(64, Math.floor(sampleRate * 0.02)); // 20ms
+  const strideSamples = Math.max(frameSize, Math.floor(sampleRate * 0.05)); // step every 50ms
+  const values: number[] = [];
+
+  for (let pos = 0; pos + frameSize <= audioBuffer.length; pos += strideSamples) {
+    const { vocalRMS, rawRMS } = computeFrameVocalRMS(
+      ch0,
+      ch1,
+      pos,
+      frameSize,
+      audioBuffer.length
+    );
+    values.push(0.45 * rawRMS + 0.55 * vocalRMS);
+  }
+
+  if (values.length === 0) {
+    return { noiseFloorRMS: 0.004, speechFloorRMS: 0.03, voiceThreshold: 0.01 };
+  }
+
+  values.sort((a, b) => a - b);
+  const p12 = values[Math.floor(values.length * 0.12)] ?? 0;
+  const p85 = values[Math.floor(values.length * 0.85)] ?? 0;
+
+  // If track has continuous sound everywhere (p12 ~ p85), guard noise floor below p85 * 0.35
+  const effectiveNoise = Math.min(p12, p85 * 0.35);
+  const spread = Math.max(0.005, p85 - effectiveNoise);
+  const voiceThreshold = Math.max(0.005, effectiveNoise + spread * 0.18);
+
+  return {
+    noiseFloorRMS: Number(effectiveNoise.toFixed(5)),
+    speechFloorRMS: Number(p85.toFixed(5)),
+    voiceThreshold: Number(voiceThreshold.toFixed(5)),
+  };
+}
+
+/**
+ * Pass 2: Analyze an AudioBuffer slice [startTime, endTime] using global calibration + hysteresis VAD.
  */
 export function analyzeAudioRange(
   audioBuffer: AudioBuffer,
   startTime: number,
-  endTime: number
-): {
-  speechStart: number;
-  speechEnd: number;
-  speechDuration: number;
-  silenceBefore: number;
-  silenceAfter: number;
-  avgRMS: number;
-  hasVoice: boolean;
-} {
+  endTime: number,
+  globalProfile?: GlobalAudioProfile
+): SegmentWaveformMetrics {
+  const profile = globalProfile ?? calibrateGlobalAudioProfile(audioBuffer);
   const sampleRate = audioBuffer.sampleRate;
   const totalDuration = audioBuffer.duration;
 
@@ -51,94 +136,102 @@ export function analyzeAudioRange(
       speechStart: clampedStart,
       speechEnd: clampedEnd,
       speechDuration: windowDuration,
-      silenceBefore: 0,
+      activeSpeechDur: windowDuration,
+      leadingSilence: 0,
       silenceAfter: 0,
       avgRMS: 0,
       hasVoice: false,
     };
   }
 
-  // Get first audio channel (or mixdown of stereo)
-  const channelData0 = audioBuffer.getChannelData(0);
-  const channelData1 = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : null;
+  const ch0 = audioBuffer.getChannelData(0);
+  const ch1 = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : null;
 
-  // Frame size: 25ms, hop: 10ms
-  const frameSize = Math.max(64, Math.floor(sampleRate * 0.025));
-  const hopSize = Math.max(32, Math.floor(sampleRate * 0.01));
+  const frameSize = Math.max(64, Math.floor(sampleRate * 0.02)); // 20ms window
+  const hopSize = Math.max(32, Math.floor(sampleRate * 0.01)); // 10ms hop
   const numFrames = Math.max(1, Math.floor((numSamples - frameSize) / hopSize) + 1);
 
-  const frameRMS = new Float32Array(numFrames);
+  const combinedRMS = new Float32Array(numFrames);
   let totalRMS = 0;
 
   for (let f = 0; f < numFrames; f++) {
     const offset = startSample + f * hopSize;
-    let sumSq = 0;
-    const limit = Math.min(frameSize, audioBuffer.length - offset);
-
-    if (channelData1) {
-      for (let i = 0; i < limit; i++) {
-        const val = 0.5 * (channelData0[offset + i] + channelData1[offset + i]);
-        sumSq += val * val;
-      }
-    } else {
-      for (let i = 0; i < limit; i++) {
-        const val = channelData0[offset + i];
-        sumSq += val * val;
-      }
-    }
-
-    const rms = Math.sqrt(sumSq / Math.max(1, limit));
-    frameRMS[f] = rms;
-    totalRMS += rms;
+    const { rawRMS, vocalRMS } = computeFrameVocalRMS(
+      ch0,
+      ch1,
+      offset,
+      frameSize,
+      audioBuffer.length
+    );
+    const val = 0.45 * rawRMS + 0.55 * vocalRMS;
+    combinedRMS[f] = val;
+    totalRMS += val;
   }
 
   const avgRMS = totalRMS / numFrames;
 
-  // Dynamic noise threshold: 15th percentile energy + fixed floor
-  const sortedRMS = Array.from(frameRMS).sort((a, b) => a - b);
-  const p15 = sortedRMS[Math.floor(sortedRMS.length * 0.15)] || 0;
-  const p85 = sortedRMS[Math.floor(sortedRMS.length * 0.85)] || 0;
-
-  // Adaptive threshold: dynamic speech gate based on signal contrast
-  const threshold = Math.max(0.008, p15 + (p85 - p15) * 0.22);
-
-  // Identify voice activity frames with hangover smoothing (120ms smoothing)
-  const hangoverFrames = Math.max(2, Math.floor(0.12 / 0.01));
-  const isVoiceFrame = new Uint8Array(numFrames);
-
-  let hangover = 0;
+  // Also check local peak in case segment speaks softer than rest of track
+  let localMax = 0;
   for (let f = 0; f < numFrames; f++) {
-    if (frameRMS[f] >= threshold) {
-      isVoiceFrame[f] = 1;
-      hangover = hangoverFrames;
-    } else if (hangover > 0) {
-      isVoiceFrame[f] = 1;
-      hangover--;
+    if (combinedRMS[f] > localMax) localMax = combinedRMS[f];
+  }
+
+  const baseThresh = Math.min(
+    profile.voiceThreshold,
+    Math.max(0.005, profile.noiseFloorRMS + (localMax - profile.noiseFloorRMS) * 0.25)
+  );
+  const onsetThresh = baseThresh * 1.15;
+  const sustainThresh = baseThresh * 0.78;
+  const hangoverFrames = Math.max(2, Math.floor(0.14 / 0.01)); // 140ms consonant hold
+
+  const isVoice = new Uint8Array(numFrames);
+  let active = false;
+  let hangover = 0;
+
+  for (let f = 0; f < numFrames; f++) {
+    const e = combinedRMS[f];
+    if (!active) {
+      if (e >= onsetThresh) {
+        active = true;
+        hangover = hangoverFrames;
+        isVoice[f] = 1;
+      }
+    } else {
+      if (e >= sustainThresh) {
+        hangover = hangoverFrames;
+        isVoice[f] = 1;
+      } else if (hangover > 0) {
+        hangover--;
+        isVoice[f] = 1;
+      } else {
+        active = false;
+      }
     }
   }
 
-  // Find first and last voice frame
+  // Rewind final tail frames where energy was strictly hangover padding (not actual sound)
   let firstVoice = -1;
   let lastVoice = -1;
-  let totalVoiceFrames = 0;
-
+  let voicedCount = 0;
   for (let f = 0; f < numFrames; f++) {
-    if (isVoiceFrame[f]) {
+    if (isVoice[f]) {
       if (firstVoice === -1) firstVoice = f;
-      lastVoice = f;
-      totalVoiceFrames++;
+      if (combinedRMS[f] >= sustainThresh) {
+        lastVoice = f;
+      }
+      voicedCount++;
     }
   }
 
-  if (firstVoice === -1 || totalVoiceFrames < 3) {
-    // No significant voice activity detected (pure silence or ambient noise)
+  if (firstVoice === -1 || lastVoice === -1 || voicedCount < 4) {
     return {
       speechStart: clampedStart,
       speechEnd: clampedEnd,
       speechDuration: 0,
-      silenceBefore: 0,
-      silenceAfter: windowDuration,
-      avgRMS,
+      activeSpeechDur: 0,
+      leadingSilence: 0,
+      silenceAfter: Number(windowDuration.toFixed(2)),
+      avgRMS: Number(avgRMS.toFixed(4)),
       hasVoice: false,
     };
   }
@@ -149,14 +242,19 @@ export function analyzeAudioRange(
     clampedStart + ((lastVoice * hopSize + frameSize) / sampleRate)
   );
   const speechDuration = Math.max(0.05, speechEnd - speechStart);
-  const silenceBefore = Math.max(0, speechStart - clampedStart);
+  const activeSpeechDur = Math.min(
+    speechDuration,
+    (voicedCount * hopSize) / sampleRate
+  );
+  const leadingSilence = Math.max(0, speechStart - clampedStart);
   const silenceAfter = Math.max(0, clampedEnd - speechEnd);
 
   return {
     speechStart: Number(speechStart.toFixed(2)),
     speechEnd: Number(speechEnd.toFixed(2)),
     speechDuration: Number(speechDuration.toFixed(2)),
-    silenceBefore: Number(silenceBefore.toFixed(2)),
+    activeSpeechDur: Number(activeSpeechDur.toFixed(2)),
+    leadingSilence: Number(leadingSilence.toFixed(2)),
     silenceAfter: Number(silenceAfter.toFixed(2)),
     avgRMS: Number(avgRMS.toFixed(4)),
     hasVoice: true,
@@ -164,22 +262,29 @@ export function analyzeAudioRange(
 }
 
 /**
- * Deeply analyze all segments across the decoded AudioBuffer.
- * Returns a map of segmentId -> AudioWaveformAnalysis.
+ * Deeply analyze all segments across the decoded AudioBuffer using calibrated global profile.
  */
 export function analyzeSegmentsWaveforms(
   audioBuffer: AudioBuffer,
   segments: DubbingSegment[]
 ): Map<number, AudioWaveformAnalysis> {
   const resultMap = new Map<number, AudioWaveformAnalysis>();
+  const globalProfile = calibrateGlobalAudioProfile(audioBuffer);
 
   for (const seg of segments) {
-    const metrics = analyzeAudioRange(audioBuffer, seg.startTime, seg.endTime);
+    const metrics = analyzeAudioRange(
+      audioBuffer,
+      seg.startTime,
+      seg.endTime,
+      globalProfile
+    );
 
     resultMap.set(seg.id, {
-      origSpeechDuration: metrics.speechDuration,
       origSpeechStart: metrics.speechStart,
       origSpeechEnd: metrics.speechEnd,
+      origSpeechDuration: metrics.speechDuration,
+      origActiveSpeechDur: metrics.activeSpeechDur,
+      origLeadingSilence: metrics.leadingSilence,
       origSilenceAfter: metrics.silenceAfter,
       origAvgRMS: metrics.avgRMS,
     });

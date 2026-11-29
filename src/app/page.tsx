@@ -27,8 +27,12 @@ import {
   getSpeedUpRanges,
   computeShortSpeedFactor,
   applyAutoSyncToAll,
+  buildTimelineChunks,
 } from "@/lib/syncEngine";
-import { analyzeSegmentsWaveforms } from "@/lib/audioWaveformAnalyzer";
+import {
+  analyzeSegmentsWaveforms,
+  analyzeAudioRange,
+} from "@/lib/audioWaveformAnalyzer";
 import { stitchAudio } from "@/lib/audioStitcher";
 import { muxVideoWithAudio } from "@/lib/videoMuxer";
 
@@ -137,32 +141,16 @@ export default function Home() {
       const analysisMap = analyzeSegmentsWaveforms(buffer, prev);
       const isAuto = settingsRef.current?.autoSyncEnabled !== false;
 
-      let speedUpCount = 0;
-      let freezeCount = 0;
-
-      const updated = prev.map((s) => {
+      return prev.map((s) => {
         const analysis = analysisMap.get(s.id);
         const merged: DubbingSegment = {
           ...s,
-          waveformAnalysis: analysis ? { ...s.waveformAnalysis, ...analysis } : s.waveformAnalysis,
+          waveformAnalysis: analysis
+            ? { ...s.waveformAnalysis, ...analysis }
+            : s.waveformAnalysis,
         };
-        const synced = computeSyncStatus(merged, isAuto);
-        if (synced.shortSpeedUp) speedUpCount++;
-        if (synced.freezeExtend) freezeCount++;
-        return synced;
+        return computeSyncStatus(merged, isAuto);
       });
-
-      if (speedUpCount > 0 || freezeCount > 0) {
-        setStatusMessage(
-          `⚡ Auto Smart-Sync: ${speedUpCount} Speed-Up · ${freezeCount} Freeze+Zoom auto-applied from waveform analysis`
-        );
-        setStatusType("info");
-      } else {
-        setStatusMessage("✓ Deep waveform analysis complete across all segments");
-        setStatusType("success");
-      }
-
-      return updated;
     });
   }, []);
 
@@ -345,7 +333,13 @@ export default function Home() {
         (s) => s.syncStatus !== "pending" && s.syncStatus !== "generating"
       );
       if (allDone) {
-        setStatusMessage(`${segments.length} segments ready · Export available`);
+        const speedCnt = segments.filter((s) => s.shortSpeedUp).length;
+        const freezeCnt = segments.filter((s) => s.freezeExtend).length;
+        const details =
+          speedCnt > 0 || freezeCnt > 0
+            ? ` (⚡ ${speedCnt} Speed-Up · ⏸ ${freezeCnt} Freeze+Zoom auto-synced)`
+            : "";
+        setStatusMessage(`${segments.length} segments ready${details} · Export available`);
         setStatusType("success");
         setCtaLabel("Download Synced Audio →");
       } else {
@@ -394,38 +388,38 @@ export default function Home() {
 
   const handleSettingsChange = useCallback(
     (patch: Partial<GlobalSettings>) => {
-      setSettings((prev) => {
-        const next = { ...prev, ...patch };
-        if (patch.lang && patch.lang !== prev.lang) {
-          const isUsingDefaultSample = Object.values(DEFAULT_SAMPLE_TEXT).includes(sampleText);
-          if (isUsingDefaultSample) {
-            setSampleText(DEFAULT_SAMPLE_TEXT[patch.lang] ?? DEFAULT_SAMPLE_TEXT.en);
-          }
-          setCachedSampleVoices(new Set());
+      const prev = settingsRef.current;
+      setSettings((cur) => ({ ...cur, ...patch }));
+
+      if (patch.lang && patch.lang !== prev.lang) {
+        const isUsingDefaultSample = Object.values(DEFAULT_SAMPLE_TEXT).includes(sampleText);
+        if (isUsingDefaultSample) {
+          setSampleText(DEFAULT_SAMPLE_TEXT[patch.lang] ?? DEFAULT_SAMPLE_TEXT.en);
         }
-        if (patch.voice && patch.voice !== prev.voice) {
-          setSegments((segs) =>
-            segs.map((s) =>
-              s.voice === prev.voice && s.syncStatus === "pending"
-                ? { ...s, voice: patch.voice! }
-                : s
-            )
-          );
-        }
-        if (
-          patch.autoSyncEnabled !== undefined &&
-          patch.autoSyncEnabled !== prev.autoSyncEnabled
-        ) {
-          setSegments((cur) => applyAutoSyncToAll(cur, patch.autoSyncEnabled!));
-          setStatusMessage(
-            patch.autoSyncEnabled
-              ? "⚡ Auto Smart-Sync Enabled: Freeze+Zoom & Speed-Up automated"
-              : "Auto Smart-Sync Disabled: Manual sync mode"
-          );
-          setStatusType("info");
-        }
-        return next;
-      });
+        setCachedSampleVoices(new Set());
+      }
+      if (patch.voice && patch.voice !== prev.voice) {
+        setSegments((segs) =>
+          segs.map((s) =>
+            s.voice === prev.voice && s.syncStatus === "pending"
+              ? { ...s, voice: patch.voice! }
+              : s
+          )
+        );
+      }
+      if (
+        patch.autoSyncEnabled !== undefined &&
+        patch.autoSyncEnabled !== prev.autoSyncEnabled
+      ) {
+        const enabled = patch.autoSyncEnabled;
+        setSegments((cur) => applyAutoSyncToAll(cur, enabled));
+        setStatusMessage(
+          enabled
+            ? "⚡ Auto Smart-Sync Enabled: Freeze+Zoom & Speed-Up automated"
+            : "Auto Smart-Sync Disabled: Manual sync mode"
+        );
+        setStatusType("info");
+      }
     },
     [sampleText]
   );
@@ -450,30 +444,15 @@ export default function Home() {
   const handleMediaUpload = useCallback(
     (file: File) => {
       if (mediaURL) URL.revokeObjectURL(mediaURL);
+      originalAudioBufferRef.current = null;
       const url = URL.createObjectURL(file);
       setMediaFile(file);
       setMediaURL(url);
       setIsVideo(file.type.startsWith("video/"));
-      setStatusMessage(`Media loaded: ${file.name}`);
-
-      // Attempt direct WebAudio decode for deep waveform analysis
-      file
-        .arrayBuffer()
-        .then((buf) => {
-          const ctx = audioContextRef.current ?? new AudioContext();
-          audioContextRef.current = ctx;
-          ctx
-            .decodeAudioData(buf.slice(0))
-            .then((decoded) => {
-              runDeepWaveformAnalysis(decoded);
-            })
-            .catch(() => {
-              // Video formats decode seamlessly via WaveSurfer WebAudio backend
-            });
-        })
-        .catch(() => {});
+      setStatusMessage(`Media loaded: ${file.name} · Analyzing audio waveform...`);
+      setStatusType("info");
     },
-    [mediaURL, runDeepWaveformAnalysis]
+    [mediaURL]
   );
 
   const handleTranslatedSRT = useCallback(
@@ -677,12 +656,12 @@ export default function Home() {
     const current = segmentsRef.current;
     if (current.some((s) => s.syncStatus === "generating")) return;
     const shorts = current.filter(
-      (s) => s.syncStatus === "short" && computeShortSpeedFactor(s) > 1.02
+      (s) => s.syncStatus === "short" && computeShortSpeedFactor(s) > 1.03
     );
     if (shorts.length === 0) return;
     setSegments((prev) =>
       prev.map((s) =>
-        s.syncStatus === "short" && computeShortSpeedFactor(s) > 1.02
+        s.syncStatus === "short" && computeShortSpeedFactor(s) > 1.03
           ? { ...s, shortSpeedUp: true, freezeExtend: false }
           : s
       )
@@ -809,12 +788,21 @@ export default function Home() {
           setExportStage("Initializing FFmpeg.wasm...");
           const freezePoints = getFreezePoints(segments);
           const speedUpRanges = getSpeedUpRanges(segments);
-          const totalFreezeSec = freezePoints.reduce((acc, fp) => acc + fp.duration, 0);
-          const totalSavedSec = speedUpRanges.reduce((acc, sr) => acc + sr.timeSaved, 0);
+          const maxSegEnd = segments.reduce((m, s) => Math.max(m, s.endTime), 0);
+          const sourceSpan = Math.max(duration || 0, maxSegEnd);
+          const timelineChunks =
+            freezePoints.length > 0 || speedUpRanges.length > 0
+              ? buildTimelineChunks(freezePoints, speedUpRanges, sourceSpan)
+              : [];
+          const expectedOutDur =
+            timelineChunks.length > 0
+              ? timelineChunks[timelineChunks.length - 1].outputEnd
+              : Math.max(1, duration);
+
           let dims = { width: 1280, height: 720 };
           if ((freezePoints.length > 0 || speedUpRanges.length > 0) && mediaURL) {
             setStatusMessage(
-              `Rendering MP4 (${freezePoints.length} freeze, ${speedUpRanges.length} speed-up)...`
+              `Rendering MP4 (${freezePoints.length} freeze, ${speedUpRanges.length} speed-up across ${timelineChunks.length} frame-locked chunks)...`
             );
             dims = await new Promise<{ width: number; height: number }>((resolve) => {
               const v = document.createElement("video");
@@ -838,8 +826,9 @@ export default function Home() {
               setExportProgress(pct);
               if (stage) setExportStage(stage);
             },
-            Math.max(1, duration + totalFreezeSec - totalSavedSec),
-            speedUpRanges
+            expectedOutDur,
+            speedUpRanges,
+            duration > 0 ? duration : undefined
           );
           await downloadBlob(blob, "dubbed_video.mp4", "video/mp4");
         }
@@ -993,9 +982,34 @@ export default function Home() {
             onSegmentClick={(id) => setActiveSegmentId(id)}
             onSegmentRegionUpdate={(id, start, end) =>
               setSegments((prev) =>
-                prev.map((s) =>
-                  s.id === id ? { ...s, startTime: start, endTime: end } : s
-                )
+                prev.map((s) => {
+                  if (s.id !== id) return s;
+                  const buf = originalAudioBufferRef.current;
+                  let wa = s.waveformAnalysis;
+                  if (buf) {
+                    const m = analyzeAudioRange(buf, start, end);
+                    wa = {
+                      ...wa,
+                      origSpeechStart: m.speechStart,
+                      origSpeechEnd: m.speechEnd,
+                      origSpeechDuration: m.speechDuration,
+                      origActiveSpeechDur: m.activeSpeechDur,
+                      origLeadingSilence: m.leadingSilence,
+                      origSilenceAfter: m.silenceAfter,
+                      origAvgRMS: m.avgRMS,
+                    };
+                  }
+                  const updatedSeg: DubbingSegment = {
+                    ...s,
+                    startTime: start,
+                    endTime: end,
+                    waveformAnalysis: wa,
+                  };
+                  return computeSyncStatus(
+                    updatedSeg,
+                    settingsRef.current?.autoSyncEnabled !== false
+                  );
+                })
               )
             }
             onAudioBufferReady={runDeepWaveformAnalysis}
@@ -1038,7 +1052,7 @@ export default function Home() {
                   (s) =>
                     s.syncStatus === "short" &&
                     !s.shortSpeedUp &&
-                    computeShortSpeedFactor(s) > 1.02
+                    computeShortSpeedFactor(s) > 1.03
                 )
               ) {
                 return "⚡ Auto Speed-Up All Short";
@@ -1074,6 +1088,8 @@ export default function Home() {
                         text,
                         audioBuffer: undefined,
                         audioDuration: undefined,
+                        freezeExtend: false,
+                        shortSpeedUp: false,
                         syncStatus: "pending",
                       }
                     : s
@@ -1089,6 +1105,8 @@ export default function Home() {
                         voice,
                         audioBuffer: undefined,
                         audioDuration: undefined,
+                        freezeExtend: false,
+                        shortSpeedUp: false,
                         syncStatus: "pending",
                       }
                     : s
@@ -1104,6 +1122,8 @@ export default function Home() {
                         speed,
                         audioBuffer: undefined,
                         audioDuration: undefined,
+                        freezeExtend: false,
+                        shortSpeedUp: false,
                         syncStatus: "pending",
                       }
                     : s
@@ -1177,12 +1197,33 @@ export default function Home() {
             onSnapToOriginal={(id) =>
               setSegments((prev) =>
                 prev.map((s) => {
-                  if (s.id !== id || !s.originalStartTime) return s;
-                  return {
-                    ...s,
-                    startTime: s.originalStartTime,
-                    endTime: s.originalEndTime ?? s.endTime,
-                  };
+                  if (s.id !== id || s.originalStartTime === undefined) return s;
+                  const newStart = s.originalStartTime;
+                  const newEnd = s.originalEndTime ?? s.endTime;
+                  const buf = originalAudioBufferRef.current;
+                  let wa = s.waveformAnalysis;
+                  if (buf) {
+                    const m = analyzeAudioRange(buf, newStart, newEnd);
+                    wa = {
+                      ...wa,
+                      origSpeechStart: m.speechStart,
+                      origSpeechEnd: m.speechEnd,
+                      origSpeechDuration: m.speechDuration,
+                      origActiveSpeechDur: m.activeSpeechDur,
+                      origLeadingSilence: m.leadingSilence,
+                      origSilenceAfter: m.silenceAfter,
+                      origAvgRMS: m.avgRMS,
+                    };
+                  }
+                  return computeSyncStatus(
+                    {
+                      ...s,
+                      startTime: newStart,
+                      endTime: newEnd,
+                      waveformAnalysis: wa,
+                    },
+                    settingsRef.current?.autoSyncEnabled !== false
+                  );
                 })
               )
             }

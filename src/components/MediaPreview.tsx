@@ -4,6 +4,7 @@ import React, {
   useEffect,
   useCallback,
   useState,
+  useMemo,
   useImperativeHandle,
   forwardRef,
 } from "react";
@@ -12,7 +13,10 @@ import { DubbingSegment } from "@/types/dubbing";
 import {
   getFreezePoints,
   getSpeedUpRanges,
-  computeShortSpeedFactor,
+  buildTimelineChunks,
+  mapSourceStartToOutputTime,
+  type FreezePoint,
+  type SpeedUpRange,
 } from "@/lib/syncEngine";
 
 interface MediaPreviewProps {
@@ -70,6 +74,7 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
     const [timelineFreezeSec, setTimelineFreezeSec] = useState("2.0");
     const isScrubbingRef = useRef(false);
     const lastEmittedTimeRef = useRef<number>(0);
+    const prevTickTimeRef = useRef<number>(-1);
     const playedSegIdsRef = useRef<Set<number>>(new Set());
     const activeSegAudioEndRef = useRef<Map<number, number>>(new Map()); // segId -> ctx.currentTime when audio ends
     const rafIdRef = useRef<number | null>(null);
@@ -85,6 +90,52 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
     const isSinglePreviewRef = useRef(false);
     const singlePreviewSegIdRef = useRef<number | null>(null);
     const singlePreviewHasEndFreezeRef = useRef(false);
+
+    // Precompute sorted structures & timeline chunks outside 60fps loop
+    const sortedSegments = useMemo(
+      () => [...segments].sort((a, b) => a.startTime - b.startTime),
+      [segments]
+    );
+    const freezePoints = useMemo(() => getFreezePoints(segments), [segments]);
+    const speedUpRanges = useMemo(() => getSpeedUpRanges(segments), [segments]);
+    const timelineChunks = useMemo(() => {
+      const hasEdits = freezePoints.length > 0 || speedUpRanges.length > 0;
+      if (!hasEdits) return [];
+      const maxSegEnd = segments.reduce((m, s) => Math.max(m, s.endTime), 0);
+      return buildTimelineChunks(freezePoints, speedUpRanges, Math.max(duration || 0, maxSegEnd));
+    }, [freezePoints, speedUpRanges, segments, duration]);
+
+    const sortedSegmentsRef = useRef(sortedSegments);
+    sortedSegmentsRef.current = sortedSegments;
+    const freezePointsRef = useRef<FreezePoint[]>(freezePoints);
+    freezePointsRef.current = freezePoints;
+    const speedUpRangesRef = useRef<SpeedUpRange[]>(speedUpRanges);
+    speedUpRangesRef.current = speedUpRanges;
+
+    /**
+     * Compute wall-clock seconds elapsed between sourceTimeA and sourceTimeB,
+     * integrating any active speedUpRanges in between.
+     */
+    const getRealElapsedBetween = useCallback(
+      (startSrc: number, curSrc: number, segRanges: SpeedUpRange[]) => {
+        if (curSrc <= startSrc) return 0;
+        let t = startSrc;
+        let real = 0;
+        const hits = segRanges
+          .filter((r) => r.endTime > startSrc && r.startTime < curSrc)
+          .sort((a, b) => a.startTime - b.startTime);
+        for (const r of hits) {
+          const rs = Math.max(startSrc, r.startTime);
+          const re = Math.min(curSrc, r.endTime);
+          if (rs > t) real += rs - t;
+          if (re > rs) real += (re - rs) / r.speedFactor;
+          t = Math.max(t, re);
+        }
+        if (curSrc > t) real += curSrc - t;
+        return real;
+      },
+      []
+    );
 
     /* ── Stop all scheduled dubbed AudioBufferSourceNodes ── */
     const stopScheduledAudio = useCallback(() => {
@@ -111,34 +162,49 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
           void ctx.resume();
         }
 
-        const sorted = [...segments].sort((a, b) => a.startTime - b.startTime);
+        const sorted = sortedSegmentsRef.current;
+        const freezes = freezePointsRef.current;
+        const speedRanges = speedUpRangesRef.current;
+
         for (let i = 0; i < sorted.length; i++) {
           const seg = sorted[i];
           if (!seg.audioBuffer) continue;
           if (playedSegIdsRef.current.has(seg.id)) continue;
 
           const segDur = seg.audioDuration ?? seg.audioBuffer.duration;
-          const activeEnd = Math.max(seg.endTime, seg.startTime + segDur);
-          const nextSeg = sorted[i + 1];
-          // Don't start nextSeg while an earlier segment is still speaking its audio
+          const dubOffset = seg.waveformAnalysis?.dubStartOffset ?? 0;
+          const dubSourceStart = seg.startTime + dubOffset;
+          const activeEnd = Math.max(seg.endTime, dubSourceStart + segDur);
+
+          // Don't overlap if an earlier segment is still speaking
           const prevStillSpeaking = sorted
             .slice(0, i)
-            .some((prev) => (activeSegAudioEndRef.current.get(prev.id) ?? 0) > ctx.currentTime + 0.02);
+            .some(
+              (prev) =>
+                (activeSegAudioEndRef.current.get(prev.id) ?? 0) >
+                ctx.currentTime + 0.02
+            );
           if (prevStillSpeaking) continue;
 
-          if (mediaTime >= seg.startTime - 0.03 && mediaTime < activeEnd) {
-            // Also don't trigger a segment if there is an un-triggered freeze right at/before mediaTime
-            const hasPendingFreezeBefore = getFreezePoints(segments).some(
+          if (mediaTime >= dubSourceStart - 0.03 && mediaTime < activeEnd) {
+            // Wait if an earlier segment still has an un-triggered freeze at/before mediaTime
+            const hasPendingFreezeBefore = freezes.some(
               (fp) =>
                 !triggeredFreezeIdsRef.current.has(fp.key) &&
-                fp.atTime <= mediaTime + 0.02 &&
+                fp.atTime <= mediaTime + 0.025 &&
                 fp.atTime >= seg.startTime - 0.1 &&
                 fp.segmentId !== seg.id
             );
             if (hasPendingFreezeBefore) continue;
 
             playedSegIdsRef.current.add(seg.id);
-            const offsetInBuffer = Math.max(0, mediaTime - seg.startTime);
+            const rawSrcElapsed = mediaTime - dubSourceStart;
+            // Only seek inside audioBuffer if user seeked > 0.25s into the speech (avoid chopping start after tiny wait)
+            const offsetInBuffer =
+              rawSrcElapsed > 0.25
+                ? getRealElapsedBetween(dubSourceStart, mediaTime, speedRanges)
+                : 0;
+
             if (offsetInBuffer >= seg.audioBuffer.duration - 0.05) continue;
 
             const remainingPlaySec = seg.audioBuffer.duration - offsetInBuffer;
@@ -146,22 +212,25 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
             source.buffer = seg.audioBuffer;
             source.connect(ctx.destination);
             source.start(ctx.currentTime, offsetInBuffer);
-            activeSegAudioEndRef.current.set(seg.id, ctx.currentTime + remainingPlaySec);
+            activeSegAudioEndRef.current.set(
+              seg.id,
+              ctx.currentTime + remainingPlaySec
+            );
             source.onended = () => {
               activeSegAudioEndRef.current.delete(seg.id);
             };
             scheduledSourcesRef.current.push(source);
-            void nextSeg;
           }
         }
       },
-      [segments]
+      [getRealElapsedBetween]
     );
 
     const scheduleDubbedAudio = useCallback(
       (mediaTime: number) => {
         stopScheduledAudio();
         playedSegIdsRef.current.clear();
+        prevTickTimeRef.current = mediaTime;
         checkAndPlaySegmentAtTime(mediaTime);
       },
       [stopScheduledAudio, checkAndPlaySegmentAtTime]
@@ -226,24 +295,27 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
         const totalSegFreeze = segFreezePoints.reduce((acc, fp) => acc + fp.duration, 0);
         singlePreviewHasEndFreezeRef.current = hasEndFreeze;
 
+        const segRanges = getSpeedUpRanges([seg]);
+        const initialSpeed =
+          segRanges.find((r) => seg.startTime >= r.startTime && seg.startTime < r.endTime)
+            ?.speedFactor ?? 1.0;
+
         if (el) {
           ignoreSeekResetRef.current = true;
           el.currentTime = seg.startTime;
-          const previewSpeed =
-            seg.shortSpeedUp
-              ? computeShortSpeedFactor(seg)
-              : 1.0;
-          el.playbackRate = previewSpeed;
+          prevTickTimeRef.current = seg.startTime;
+          el.playbackRate = initialSpeed;
           setDisplayTime(seg.startTime);
           onTimeUpdate(seg.startTime);
         }
 
+        const dubDelay = seg.waveformAnalysis?.dubStartOffset ?? 0;
         if (buf) {
           const source = ctx.createBufferSource();
           source.buffer = buf;
           source.connect(ctx.destination);
-          source.start(ctx.currentTime);
-          activeSegAudioEndRef.current.set(seg.id, ctx.currentTime + buf.duration);
+          source.start(ctx.currentTime + dubDelay);
+          activeSegAudioEndRef.current.set(seg.id, ctx.currentTime + dubDelay + buf.duration);
           source.onended = () => {
             activeSegAudioEndRef.current.delete(seg.id);
           };
@@ -255,13 +327,11 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
         void el.play();
 
         if (!hasEndFreeze) {
-          const segDur = Math.max(0.2, seg.endTime - seg.startTime);
-          const previewSpeed =
-            seg.shortSpeedUp
-              ? computeShortSpeedFactor(seg)
-              : 1.0;
-          const compressedSegDur = segDur / previewSpeed;
-          const bufDur = buf?.duration ?? compressedSegDur;
+          const compressedSegDur =
+            segRanges.length > 0
+              ? getRealElapsedBetween(seg.startTime, seg.endTime, segRanges)
+              : Math.max(0.2, seg.endTime - seg.startTime);
+          const bufDur = (buf?.duration ?? compressedSegDur) + dubDelay;
           const totalMs = Math.max(compressedSegDur + totalSegFreeze, bufDur) * 1000;
           previewStopTimerRef.current = setTimeout(() => {
             isSinglePreviewRef.current = false;
@@ -468,23 +538,16 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
     };
 
     const progressPercent = duration > 0 ? (displayTime / duration) * 100 : 0;
-    const freezePoints = getFreezePoints(segments);
-    const speedUpRanges = getSpeedUpRanges(segments);
     const totalFreezeSeconds = freezePoints.reduce((acc, fp) => acc + fp.duration, 0);
     const totalSavedSeconds = speedUpRanges.reduce((acc, sr) => acc + sr.timeSaved, 0);
-    const exportedDuration = Math.max(0.5, duration + totalFreezeSeconds - totalSavedSeconds);
-    const passedFreezeSeconds = freezePoints
-      .filter((fp) => fp.atTime < displayTime - 0.05)
-      .reduce((acc, fp) => acc + fp.duration, 0);
-    const passedSavedSeconds = speedUpRanges.reduce((acc, sr) => {
-      if (displayTime >= sr.endTime) return acc + sr.timeSaved;
-      if (displayTime > sr.startTime) {
-        const frac = (displayTime - sr.startTime) / Math.max(0.1, sr.endTime - sr.startTime);
-        return acc + sr.timeSaved * frac;
-      }
-      return acc;
-    }, 0);
-    const currentExportTime = Math.max(0, displayTime + passedFreezeSeconds - passedSavedSeconds);
+    const exportedDuration =
+      timelineChunks.length > 0
+        ? timelineChunks[timelineChunks.length - 1].outputEnd
+        : Math.max(0.5, duration + totalFreezeSeconds - totalSavedSeconds);
+    const currentExportTime =
+      timelineChunks.length > 0
+        ? mapSourceStartToOutputTime(timelineChunks, displayTime)
+        : displayTime;
     const hasTimelineTimeDiff = totalFreezeSeconds > 0 || totalSavedSeconds > 0;
 
     /* ── Shared media event props ── */
@@ -506,6 +569,7 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
           cancelAnimationFrame(rafIdRef.current);
           rafIdRef.current = null;
         }
+        prevTickTimeRef.current = -1;
         const el = isVideo ? videoRef.current : audioRef.current;
         if (el && el.playbackRate !== 1.0) el.playbackRate = 1.0;
         return;
@@ -516,11 +580,13 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
         if (!el) return;
 
         const nowTime = el.currentTime;
+        const prevTime = prevTickTimeRef.current;
+        prevTickTimeRef.current = nowTime;
         lastEmittedTimeRef.current = nowTime;
         setDisplayTime(nowTime);
 
         if (isVideo && !isFreezeHoldRef.current && !el.paused) {
-          const speedRanges = getSpeedUpRanges(segmentsRef.current);
+          const speedRanges = speedUpRangesRef.current;
           const activeSpeed = speedRanges.find(
             (sr) => nowTime >= sr.startTime && nowTime < sr.endTime
           );
@@ -529,12 +595,17 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
             el.playbackRate = targetRate;
           }
 
-          const freezePoints = getFreezePoints(segmentsRef.current);
+          const freezes = freezePointsRef.current;
           let frozeThisTick = false;
 
-          for (const fp of freezePoints) {
+          for (const fp of freezes) {
             if (triggeredFreezeIdsRef.current.has(fp.key)) continue;
-            if (nowTime >= fp.atTime - 0.025 && nowTime <= fp.atTime + 0.35) {
+            const crossedBetweenFrames =
+              prevTime >= 0 && prevTime < fp.atTime && nowTime >= fp.atTime - 0.025;
+            const insideTriggerWindow =
+              nowTime >= fp.atTime - 0.025 && nowTime <= fp.atTime + 0.35;
+
+            if (crossedBetweenFrames || insideTriggerWindow) {
               triggeredFreezeIdsRef.current.add(fp.key);
               isFreezeHoldRef.current = true;
               frozeThisTick = true;
@@ -543,31 +614,28 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
               if (Math.abs(el.currentTime - fp.atTime) > 0.03) {
                 ignoreSeekResetRef.current = true;
                 el.currentTime = fp.atTime;
+                prevTickTimeRef.current = fp.atTime;
               }
               el.pause();
-              setFreezeZoomInfo({ duration: fp.duration });
+
+              // Lock hold duration dynamically to remaining speech if this is an end overrun freeze
+              let effectiveHoldSec = fp.duration;
+              const segAudioEnd = activeSegAudioEndRef.current.get(fp.segmentId);
+              const ctxNow = audioCtxRef.current?.currentTime ?? 0;
+              if (fp.key.endsWith("-end") && segAudioEnd && segAudioEnd > ctxNow) {
+                const audioRem = segAudioEnd - ctxNow + 0.04;
+                effectiveHoldSec = Math.max(
+                  Math.min(fp.duration, audioRem),
+                  Math.min(fp.duration + 0.5, audioRem)
+                );
+              }
+              effectiveHoldSec = Math.max(0.25, effectiveHoldSec);
+              setFreezeZoomInfo({ duration: effectiveHoldSec });
 
               const isFinalSingleEnd =
                 isSinglePreviewRef.current &&
                 singlePreviewHasEndFreezeRef.current &&
                 fp.key === `${singlePreviewSegIdRef.current}-end`;
-
-              // Wait at least fp.duration, and if this is an end freeze right before
-              // the next segment, wait until that segment's audio finishes (max +0.5s grace)
-              const startWait = () => {
-                const segAudioEnd = activeSegAudioEndRef.current.get(fp.segmentId);
-                const ctxNow = audioCtxRef.current?.currentTime ?? 0;
-                const extraMs =
-                  fp.key.endsWith("-end") && segAudioEnd && segAudioEnd > ctxNow
-                    ? Math.min(500, Math.ceil((segAudioEnd - ctxNow) * 1000))
-                    : 0;
-
-                if (extraMs > 20) {
-                  freezeTimerRef.current = setTimeout(finishHold, extraMs);
-                } else {
-                  finishHold();
-                }
-              };
 
               const finishHold = () => {
                 isFreezeHoldRef.current = false;
@@ -587,7 +655,10 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
                 });
               };
 
-              freezeTimerRef.current = setTimeout(startWait, fp.duration * 1000);
+              freezeTimerRef.current = setTimeout(
+                finishHold,
+                effectiveHoldSec * 1000
+              );
               break;
             }
           }
@@ -632,17 +703,15 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
         {/* ── Video element ── */}
         {isVideo && (
           <div
-            className={`relative w-full mx-auto rounded-xl bg-black overflow-hidden border border-white/[0.08] shadow-[0_12px_36px_rgba(0,0,0,0.6)] transition-all duration-300 ${
-              largeVideo ? "max-w-4xl max-h-[460px]" : "max-w-xl max-h-56"
-            }`}
+            className={`relative w-full mx-auto rounded-xl bg-black overflow-hidden border border-white/[0.08] shadow-[0_12px_36px_rgba(0,0,0,0.6)] transition-all duration-300 ${largeVideo ? "max-w-4xl max-h-[460px]" : "max-w-xl max-h-56"
+              }`}
           >
             <video
               ref={videoRef}
               src={mediaURL}
               onClick={togglePlay}
-              className={`w-full object-contain cursor-pointer ${
-                largeVideo ? "max-h-[460px]" : "max-h-56"
-              }`}
+              className={`w-full object-contain cursor-pointer ${largeVideo ? "max-h-[460px]" : "max-h-56"
+                }`}
               style={{
                 aspectRatio: "16/9",
                 transform: freezeZoomInfo ? "scale(1.08)" : "scale(1)",

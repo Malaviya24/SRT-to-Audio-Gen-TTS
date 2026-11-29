@@ -22,15 +22,26 @@ export interface ManualFreeze {
   duration: number; // seconds to freeze & zoom
 }
 
+export interface SpeedZone {
+  startTime: number;
+  endTime: number;
+  speedFactor: number;
+  zone: "lead" | "speech" | "tail" | "uniform";
+}
+
 export interface AudioWaveformAnalysis {
-  origSpeechDuration?: number;   // active spoken duration in original audio (seconds)
-  origSpeechStart?: number;      // timestamp when voice activity starts in segment
-  origSpeechEnd?: number;        // timestamp when voice activity stops in segment
-  origSilenceAfter?: number;     // trailing silence / pause after speech in segment
-  origAvgRMS?: number;           // average vocal energy
+  origSpeechStart?: number;        // timestamp where voice activity starts in segment
+  origSpeechEnd?: number;          // timestamp where voice activity stops in segment
+  origSpeechDuration?: number;     // origSpeechEnd - origSpeechStart (spoken span)
+  origActiveSpeechDur?: number;    // voiced duration excluding internal pauses
+  origLeadingSilence?: number;     // silent intro before voice starts
+  origSilenceAfter?: number;       // trailing silence after voice ends
+  origAvgRMS?: number;             // average vocal energy
+  dubStartOffset?: number;         // offset within segment before dubbed speech starts (sec)
   autoDecision?: "fit" | "speedup" | "freeze";
   autoSpeedFactor?: number;
   autoFreezeDuration?: number;
+  speedZones?: SpeedZone[];        // waveform-guided speed sub-ranges
 }
 
 export interface DubbingSegment extends SRTSegment {

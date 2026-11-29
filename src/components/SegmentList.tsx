@@ -4,7 +4,8 @@ import { FileText } from "lucide-react";
 import {
   getFreezePoints,
   getSpeedUpRanges,
-  getCumulativeFreezeOffset,
+  buildTimelineChunks,
+  mapSourceStartToOutputTime,
   computeNeededFreezeSeconds,
 } from "@/lib/syncEngine";
 import SegmentRow from "./SegmentRow";
@@ -102,17 +103,20 @@ export default function SegmentList({
 
   const freezePoints = getFreezePoints(segments);
   const speedUpRanges = getSpeedUpRanges(segments);
+  const hasEdits = freezePoints.length > 0 || speedUpRanges.length > 0;
+  const maxSegEnd = segments.reduce((m, s) => Math.max(m, s.endTime), 0);
+  const chunks = hasEdits
+    ? buildTimelineChunks(freezePoints, speedUpRanges, maxSegEnd)
+    : [];
 
   // ── segment list ─────────────────────────────────────────────────────────
   return (
     <div className="w-full">
       {segments.map((segment, index) => {
-        const freezeOffset = getCumulativeFreezeOffset(
-          freezePoints,
-          segment.startTime,
-          segment.id,
-          speedUpRanges
-        );
+        const mappedStart = hasEdits
+          ? mapSourceStartToOutputTime(chunks, segment.startTime, segment.id)
+          : segment.startTime;
+        const freezeOffset = Number((mappedStart - segment.startTime).toFixed(2));
         const neededFreezeSeconds = computeNeededFreezeSeconds(
           segment,
           segments[index + 1]

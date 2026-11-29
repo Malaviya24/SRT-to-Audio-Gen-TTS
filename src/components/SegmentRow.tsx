@@ -300,11 +300,19 @@ const SegmentRow = React.memo(function SegmentRow({
         <SyncBadge segment={segment} />
 
         {/* Speed-Up Video button on SHORT segments */}
-        {(segment.syncStatus === "short" || (segment.shortSpeedUp && computeShortSpeedFactor(segment) > 1.02)) && (() => {
+        {(segment.syncStatus === "short" || (segment.shortSpeedUp && computeShortSpeedFactor(segment) > 1.03)) && (() => {
           const factor = computeShortSpeedFactor(segment);
-          if (factor <= 1.02) return null;
+          if (factor <= 1.03) return null;
           const avail = Math.max(0.1, segment.endTime - segment.startTime);
-          const saved = avail - avail / factor;
+          const zones = segment.waveformAnalysis?.speedZones;
+          const saved =
+            zones && zones.length > 0
+              ? zones.reduce((sum, z) => sum + ((z.endTime - z.startTime) - (z.endTime - z.startTime) / z.speedFactor), 0)
+              : avail - avail / factor;
+          const zoneTip =
+            zones && zones.length > 1
+              ? `Waveform-guided speed-up: ${zones.map((z) => `${z.zone} ${z.speedFactor.toFixed(2)}×`).join(", ")}`
+              : "Automatically speeds up video to match dubbed voice with zero dead silence";
           return (
             <button
               onClick={() => onToggleShortSpeedUp(segment.id)}
@@ -313,10 +321,12 @@ const SegmentRow = React.memo(function SegmentRow({
                   ? "bg-emerald-950/70 text-emerald-300 border-emerald-500/50"
                   : "bg-white/[0.04] text-[#8E95A5] border-white/[0.1] hover:text-emerald-300 hover:border-emerald-500/40"
               }`}
-              title="Automatically speed up this video segment so there is no dead pause after this short voice line"
+              title={zoneTip}
             >
               {segment.shortSpeedUp
-                ? `⚡ Auto Speed-Up (${factor.toFixed(2)}× · -${saved.toFixed(1)}s)`
+                ? zones && zones.length > 1
+                  ? `⚡ Smart Speed-Up (-${saved.toFixed(1)}s)`
+                  : `⚡ Auto Speed-Up (${factor.toFixed(2)}× · -${saved.toFixed(1)}s)`
                 : `⚡ Speed-Up (${factor.toFixed(2)}×)`}
             </button>
           );

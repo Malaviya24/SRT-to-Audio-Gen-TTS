@@ -2,7 +2,8 @@ import type { DubbingSegment } from "@/types/dubbing";
 import {
   getFreezePoints,
   getSpeedUpRanges,
-  getCumulativeFreezeOffset,
+  buildTimelineChunks,
+  mapSourceStartToOutputTime,
 } from "@/lib/syncEngine";
 
 function encodeWav16BitPCM(audioBuffer: AudioBuffer): ArrayBuffer {
@@ -58,7 +59,7 @@ function encodeWav16BitPCM(audioBuffer: AudioBuffer): ArrayBuffer {
 }
 
 /**
- * Stitch all segment AudioBuffers onto a timeline and export as 16-bit PCM WAV.
+ * Stitch all segment AudioBuffers onto a frame-exact exported timeline as 16-bit PCM WAV.
  */
 export async function stitchAudio(
   segments: DubbingSegment[],
@@ -67,39 +68,42 @@ export async function stitchAudio(
 ): Promise<ArrayBuffer> {
   const freezePoints = getFreezePoints(segments);
   const speedUpRanges = getSpeedUpRanges(segments);
-  const totalFreeze = freezePoints.reduce((acc, fp) => acc + fp.duration, 0);
-  const totalSaved = speedUpRanges.reduce((acc, sr) => acc + sr.timeSaved, 0);
+  const maxSegBound = segments.reduce((m, s) => Math.max(m, s.endTime), 0);
+  const sourceSpan = Math.max(totalDuration || 0, maxSegBound);
+  const hasEdits = freezePoints.length > 0 || speedUpRanges.length > 0;
+  const chunks = hasEdits
+    ? buildTimelineChunks(freezePoints, speedUpRanges, sourceSpan)
+    : [];
+
+  const getStartAt = (seg: DubbingSegment) => {
+    const base = hasEdits
+      ? mapSourceStartToOutputTime(chunks, seg.startTime, seg.id)
+      : seg.startTime;
+    const delay = seg.waveformAnalysis?.dubStartOffset ?? 0;
+    return Math.max(0, base + delay);
+  };
+
+  const timelineEnd =
+    chunks.length > 0 ? chunks[chunks.length - 1].outputEnd : sourceSpan;
 
   const maxSegEnd = segments.reduce((max, seg) => {
-    const offset = getCumulativeFreezeOffset(
-      freezePoints,
-      seg.startTime,
-      seg.id,
-      speedUpRanges
-    );
-    const start = Math.max(0, seg.startTime + offset);
+    const start = getStartAt(seg);
     const segEnd = seg.audioBuffer
       ? start + seg.audioBuffer.duration
-      : seg.endTime + offset;
+      : start + Math.max(0, seg.endTime - seg.startTime);
     return Math.max(max, segEnd);
   }, 0);
 
-  const renderDuration = Math.max(totalDuration + totalFreeze - totalSaved, maxSegEnd, 1);
+  const renderDuration = Math.max(timelineEnd, maxSegEnd, 1);
   const frameCount = Math.ceil(renderDuration * sampleRate);
   const offlineCtx = new OfflineAudioContext(2, frameCount, sampleRate);
 
   for (const seg of segments) {
     if (!seg.audioBuffer) continue;
-    const offset = getCumulativeFreezeOffset(
-      freezePoints,
-      seg.startTime,
-      seg.id,
-      speedUpRanges
-    );
     const source = offlineCtx.createBufferSource();
     source.buffer = seg.audioBuffer;
     source.connect(offlineCtx.destination);
-    source.start(Math.max(0, seg.startTime + offset));
+    source.start(getStartAt(seg));
   }
 
   const rendered = await offlineCtx.startRendering();
