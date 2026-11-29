@@ -12,6 +12,14 @@
 /.next/
 /out/
 
+# android gradle build outputs & synced capacitor web bundle
+/android/app/build/
+/android/.gradle/
+/android/build/
+/android/local.properties
+/android/app/src/main/assets/public/
+*.apk
+
 # production
 /build
 

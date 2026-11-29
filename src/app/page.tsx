@@ -629,15 +629,35 @@ export default function Home() {
       setExportStartedAtMs(Date.now());
       setStatusMessage("Exporting...");
       try {
+        const downloadBlob = async (blob: Blob, filename: string, mimeType: string) => {
+          const win = window as unknown as {
+            AndroidDownloader?: {
+              saveBase64File: (base64: string, name: string, mime: string) => void;
+            };
+          };
+          if (win.AndroidDownloader) {
+            const buf = await blob.arrayBuffer();
+            const bytes = new Uint8Array(buf);
+            let binary = "";
+            const chunk = 0x8000;
+            for (let i = 0; i < bytes.length; i += chunk) {
+              binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+            }
+            win.AndroidDownloader.saveBase64File(btoa(binary), filename, mimeType);
+            return;
+          }
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(blob);
+          a.download = filename;
+          a.click();
+        };
+
         const wav = await stitchAudio(segments, duration);
         if (format === "wav") {
           setExportProgress(100);
           setExportStage("Preparing WAV download...");
           const blob = new Blob([wav], { type: "audio/wav" });
-          const a = document.createElement("a");
-          a.href = URL.createObjectURL(blob);
-          a.download = "dubbed_audio.wav";
-          a.click();
+          await downloadBlob(blob, "dubbed_audio.wav", "audio/wav");
         } else if (format === "mp4" && mediaFile) {
           setExportProgress(12);
           setExportStage("Initializing FFmpeg.wasm...");
@@ -673,10 +693,7 @@ export default function Home() {
             },
             duration + totalFreezeSec
           );
-          const a = document.createElement("a");
-          a.href = URL.createObjectURL(blob);
-          a.download = "dubbed_video.mp4";
-          a.click();
+          await downloadBlob(blob, "dubbed_video.mp4", "video/mp4");
         }
         setStatusMessage("Export complete!");
         setStatusType("success");
