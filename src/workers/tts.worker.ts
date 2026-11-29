@@ -116,6 +116,13 @@ async function handleInit() {
     const device = hasWebGPU ? "webgpu" : "wasm";
     const dtype = hasWebGPU ? "fp16" : "fp32";
 
+    if (!hasWebGPU && typeof SharedArrayBuffer === "undefined") {
+      const onnxBackend = (env.backends as unknown as { onnx?: { wasm?: { numThreads?: number } } })?.onnx;
+      if (onnxBackend?.wasm) {
+        onnxBackend.wasm.numThreads = 1;
+      }
+    }
+
     self.postMessage({
       type: "DOWNLOAD_PROGRESS",
       payload: {

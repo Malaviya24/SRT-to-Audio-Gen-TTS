@@ -668,14 +668,17 @@ export default function Home() {
             };
           };
           if (win.AndroidDownloader) {
-            const buf = await blob.arrayBuffer();
-            const bytes = new Uint8Array(buf);
-            let binary = "";
-            const chunk = 0x8000;
-            for (let i = 0; i < bytes.length; i += chunk) {
-              binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-            }
-            win.AndroidDownloader.saveBase64File(btoa(binary), filename, mimeType);
+            const b64 = await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onloadend = () => {
+                const dataUrl = (reader.result as string) || "";
+                const base64 = dataUrl.split(",")[1] || "";
+                resolve(base64);
+              };
+              reader.onerror = reject;
+              reader.readAsDataURL(blob);
+            });
+            win.AndroidDownloader.saveBase64File(b64, filename, mimeType);
             return;
           }
           const a = document.createElement("a");

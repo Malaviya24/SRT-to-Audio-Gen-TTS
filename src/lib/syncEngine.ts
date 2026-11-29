@@ -1,10 +1,13 @@
 import type { DubbingSegment } from "@/types/dubbing";
 
 const FIT_TOLERANCE_SEC = 0.05;
-const SHORT_RATIO_THRESHOLD = 0.65;
+const SHORT_GAP_THRESHOLD_SEC = 0.12;
 
 /**
  * Compare generated audioDuration against the segment's available window.
+ * - overrun: speech exceeds available window by more than 0.05s
+ * - short: speech finishes earlier with noticeable silence (>= 0.12s remaining)
+ * - fit: perfectly aligned within tolerance
  */
 export function computeSyncStatus(seg: DubbingSegment): DubbingSegment {
   if (seg.audioDuration === undefined || !Number.isFinite(seg.audioDuration)) {
@@ -22,7 +25,7 @@ export function computeSyncStatus(seg: DubbingSegment): DubbingSegment {
     };
   }
 
-  if (actual < available * SHORT_RATIO_THRESHOLD) {
+  if (actual < available - SHORT_GAP_THRESHOLD_SEC) {
     return {
       ...seg,
       syncStatus: "short",
@@ -79,21 +82,20 @@ export interface FreezePoint {
 
 /**
  * Compute how many seconds of video freeze+zoom a segment actually needs so its
- * dubbed audio finishes right before the next segment starts (accounting for any
- * silent gap between seg.endTime and nextSeg.startTime without creating blank space).
+ * dubbed audio finishes speaking without cutting off or overlapping into next scenes.
  */
 export function computeNeededFreezeSeconds(
   seg: DubbingSegment,
-  nextSeg?: DubbingSegment
+  _nextSeg?: DubbingSegment
 ): number {
   if (seg.audioDuration === undefined || !Number.isFinite(seg.audioDuration)) {
     return 0;
   }
-  const audioEnd = seg.startTime + seg.audioDuration;
-  const boundary = nextSeg ? Math.max(seg.endTime, nextSeg.startTime) : seg.endTime;
-  const spill = audioEnd - boundary;
-  if (spill <= 0.05) return 0;
-  return Number((spill + 0.05).toFixed(2));
+  const available = Math.max(0.05, seg.endTime - seg.startTime);
+  const actual = seg.audioDuration;
+  const overrun = actual - available;
+  if (overrun <= 0.04) return 0;
+  return Number(overrun.toFixed(2));
 }
 
 /**
@@ -143,17 +145,20 @@ export function getFreezePoints(segments: DubbingSegment[]): FreezePoint[] {
 
 /**
  * Compute video playback speed factor (>1.0) for a SHORT segment so the video
- * window compresses to match the shorter dubbed audio duration.
+ * window compresses to match the shorter dubbed audio duration exactly.
+ * available / speedFactor == actual (zero dead pause remaining).
  */
 export function computeShortSpeedFactor(seg: DubbingSegment): number {
   if (seg.audioDuration === undefined || !Number.isFinite(seg.audioDuration)) {
     return 1.0;
   }
   const available = Math.max(0.1, seg.endTime - seg.startTime);
-  const target = Math.max(0.4, seg.audioDuration + 0.15);
-  if (target >= available - 0.1) return 1.0;
-  const raw = available / target;
-  return Number(Math.min(3.0, Math.max(1.05, raw)).toFixed(2));
+  const actual = Math.max(0.1, seg.audioDuration);
+  if (actual >= available - 0.08) return 1.0;
+
+  // Exact speed factor so video segment duration equals audio duration
+  const raw = available / actual;
+  return Number(Math.min(3.5, Math.max(1.03, raw)).toFixed(2));
 }
 
 export interface SpeedUpRange {
@@ -173,13 +178,13 @@ export function getSpeedUpRanges(segments: DubbingSegment[]): SpeedUpRange[] {
   const sorted = [...segments].sort((a, b) => a.startTime - b.startTime);
 
   for (const s of sorted) {
-    if (!s.shortSpeedUp || s.syncStatus !== "short") continue;
+    if (!s.shortSpeedUp) continue;
     const speedFactor = computeShortSpeedFactor(s);
     if (speedFactor <= 1.02) continue;
     const available = Math.max(0.1, s.endTime - s.startTime);
     const compressed = available / speedFactor;
     const timeSaved = Number(Math.max(0, available - compressed).toFixed(3));
-    if (timeSaved <= 0.05) continue;
+    if (timeSaved <= 0.04) continue;
 
     ranges.push({
       key: `${s.id}-speedup`,

@@ -280,7 +280,7 @@ const SegmentRow = React.memo(function SegmentRow({
         <SyncBadge segment={segment} />
 
         {/* Speed-Up Video button on SHORT segments */}
-        {segment.syncStatus === "short" && (() => {
+        {(segment.syncStatus === "short" || (segment.shortSpeedUp && computeShortSpeedFactor(segment) > 1.02)) && (() => {
           const factor = computeShortSpeedFactor(segment);
           if (factor <= 1.02) return null;
           const avail = Math.max(0.1, segment.endTime - segment.startTime);

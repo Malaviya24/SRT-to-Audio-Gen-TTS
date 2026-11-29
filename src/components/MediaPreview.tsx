@@ -230,7 +230,7 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
           ignoreSeekResetRef.current = true;
           el.currentTime = seg.startTime;
           const previewSpeed =
-            seg.shortSpeedUp && seg.syncStatus === "short"
+            seg.shortSpeedUp
               ? computeShortSpeedFactor(seg)
               : 1.0;
           el.playbackRate = previewSpeed;
@@ -257,7 +257,7 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
         if (!hasEndFreeze) {
           const segDur = Math.max(0.2, seg.endTime - seg.startTime);
           const previewSpeed =
-            seg.shortSpeedUp && seg.syncStatus === "short"
+            seg.shortSpeedUp
               ? computeShortSpeedFactor(seg)
               : 1.0;
           const compressedSegDur = segDur / previewSpeed;
@@ -522,7 +522,7 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
         if (isVideo && !isFreezeHoldRef.current && !el.paused) {
           const speedRanges = getSpeedUpRanges(segmentsRef.current);
           const activeSpeed = speedRanges.find(
-            (sr) => nowTime >= sr.startTime && nowTime < sr.endTime - 0.03
+            (sr) => nowTime >= sr.startTime && nowTime < sr.endTime
           );
           const targetRate = activeSpeed ? activeSpeed.speedFactor : 1.0;
           if (Math.abs(el.playbackRate - targetRate) > 0.02) {
@@ -534,7 +534,7 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
 
           for (const fp of freezePoints) {
             if (triggeredFreezeIdsRef.current.has(fp.key)) continue;
-            if (nowTime >= fp.atTime - 0.025 && nowTime <= fp.atTime + 0.5) {
+            if (nowTime >= fp.atTime - 0.025 && nowTime <= fp.atTime + 0.35) {
               triggeredFreezeIdsRef.current.add(fp.key);
               isFreezeHoldRef.current = true;
               frozeThisTick = true;
