@@ -1320,9 +1320,9 @@ export default function Home() {
             : originalVolume;
         let fallbackFfmpegOrigMix = false;
 
-        if (!origBuf && mediaFile && effectiveOrigVol > 0.005) {
+        if ((!origBuf || origBuf.sampleRate < 44100) && mediaFile && effectiveOrigVol > 0.005) {
           try {
-            setExportStage("Decoding media audio track...");
+            setExportStage("Decoding full-bandwidth media audio...");
             const ctx = audioContextRef.current ?? new AudioContext();
             audioContextRef.current = ctx;
             const mediaArr = await mediaFile.arrayBuffer();
@@ -1349,11 +1349,18 @@ export default function Home() {
             ? { buffer: origBuf, volume: effectiveOrigVol }
             : undefined;
 
+        const preferredRate =
+          origBuf && origBuf.sampleRate >= 44100
+            ? Math.min(48000, origBuf.sampleRate)
+            : bgAudioBufferRef.current && bgAudioBufferRef.current.sampleRate >= 44100
+            ? Math.min(48000, bgAudioBufferRef.current.sampleRate)
+            : 44100;
+
         setExportStage("Stitching dubbed audio & UVR background...");
         const wav = await stitchAudio(
           segments,
           effectiveDuration,
-          44100,
+          preferredRate,
           bgArg,
           origArg
         );

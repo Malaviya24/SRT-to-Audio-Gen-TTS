@@ -767,8 +767,8 @@ function renderPCMChunksToOutput(
         trimR.set(rendered.right.subarray(0, copyLen));
         rendered = { left: trimL, right: trimR };
       }
-    } else {
-      const rate = ch.kind === "speed" ? Math.max(0.25, ch.speedFactor) : 1.0;
+    } else if (ch.kind === "speed" && Math.abs(ch.speedFactor - 1.0) > 0.02) {
+      const rate = Math.max(0.25, ch.speedFactor);
       const tailSrc = Math.round(outTail * rate);
       rendered = timeStretchWSOLAChannels(
         srcL,
@@ -778,6 +778,18 @@ function renderPCMChunksToOutput(
         renderSamples,
         sr
       );
+    } else {
+      // Normal 1.0x chunk: strict bit-exact copy (never run granular WSOLA on normal dialogue)
+      const directL = new Float32Array(renderSamples);
+      const directR = new Float32Array(renderSamples);
+      for (let i = 0; i < renderSamples; i++) {
+        const idx = srcStartSample + i;
+        if (idx >= 0 && idx < srcL.length) {
+          directL[i] = srcL[idx];
+          directR[i] = srcR[idx];
+        }
+      }
+      rendered = { left: directL, right: directR };
     }
 
     const fadeInLen = Math.min(activePrevTail, chunkOutSamples);

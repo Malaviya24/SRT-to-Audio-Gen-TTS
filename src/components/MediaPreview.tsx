@@ -979,7 +979,7 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
                     Offset (s)
                     <input
                       type="number"
-                      step={0.02}
+                      step={0.005}
                       min={-5}
                       max={5}
                       value={bgAudioConfig.syncOffsetSec}

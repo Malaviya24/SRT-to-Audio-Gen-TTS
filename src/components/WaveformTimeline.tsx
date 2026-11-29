@@ -71,6 +71,7 @@ export default function WaveformTimeline({
         barGap: 1,
         barRadius: 2,
         normalize: true,
+        sampleRate: 44100,
         backend: "WebAudio",
         plugins: [regionsPlugin],
       });
