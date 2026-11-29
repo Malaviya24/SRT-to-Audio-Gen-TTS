@@ -119,11 +119,11 @@ export default function TopBar({
 
   return (
     <header
-      className="fixed top-0 left-0 right-0 z-50 flex items-center justify-between gap-4 px-4 py-2"
+      className="sticky top-0 z-50 flex flex-wrap items-center justify-between gap-2 sm:gap-3 px-3 sm:px-4 py-2"
       style={{ background: "#12141A", borderBottom: "1px solid #1E222D" }}
     >
       {/* ── Left: logo + uploads ── */}
-      <div className="flex items-center gap-3 shrink-0">
+      <div className="flex flex-wrap items-center gap-2 sm:gap-3 min-w-0">
         {/* Logo */}
         <div className="flex items-center gap-1.5 mr-1">
           <span className="text-lg leading-none">🎙</span>
@@ -159,7 +159,7 @@ export default function TopBar({
       </div>
 
       {/* ── Right: settings + export ── */}
-      <div className="flex items-center gap-2 shrink-0">
+      <div className="flex flex-wrap items-center gap-2 min-w-0">
         {/* Language */}
         <label className="flex items-center gap-1 text-xs text-[#8892A4]">
           <Mic2 size={12} />

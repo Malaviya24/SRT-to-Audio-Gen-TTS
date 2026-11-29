@@ -171,7 +171,7 @@ export default function SearchAndStatusBar({
       {/* ── Find & Replace Panel (collapsible) ── */}
       {showReplace && (
         <div
-          className="flex items-center gap-2 px-3 py-2 rounded-lg border"
+          className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg border"
           style={{ background: "#0B0C10", borderColor: "#1E222D" }}
         >
           <input
@@ -179,14 +179,14 @@ export default function SearchAndStatusBar({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Find..."
-            className="flex-1 bg-[#12141A] border border-[#1E222D] rounded px-2 py-1 text-sm text-[#E8EAF0] placeholder-[#8892A4] outline-none focus:border-[#3B5998]"
+            className="flex-1 min-w-[140px] bg-[#12141A] border border-[#1E222D] rounded px-2 py-1 text-sm text-[#E8EAF0] placeholder-[#8892A4] outline-none focus:border-[#3B5998]"
           />
           <input
             type="text"
             value={replaceText}
             onChange={(e) => setReplaceText(e.target.value)}
             placeholder="Replace with..."
-            className="flex-1 bg-[#12141A] border border-[#1E222D] rounded px-2 py-1 text-sm text-[#E8EAF0] placeholder-[#8892A4] outline-none focus:border-[#3B5998]"
+            className="flex-1 min-w-[140px] bg-[#12141A] border border-[#1E222D] rounded px-2 py-1 text-sm text-[#E8EAF0] placeholder-[#8892A4] outline-none focus:border-[#3B5998]"
           />
           <button
             onClick={handleReplaceAll}
@@ -201,7 +201,7 @@ export default function SearchAndStatusBar({
       {/* ── Status Banner ── */}
       {statusMessage && (
         <div
-          className="flex items-center gap-3 px-4 py-2 rounded-lg"
+          className="flex flex-wrap items-center gap-2 sm:gap-3 px-3 sm:px-4 py-2 rounded-lg"
           style={{
             background: style.bg,
             borderStyle: "solid",
@@ -221,7 +221,7 @@ export default function SearchAndStatusBar({
           </span>
 
           {/* Message */}
-          <span className="flex-1 text-sm text-[#E8EAF0] truncate">
+          <span className="flex-1 min-w-[180px] text-xs sm:text-sm text-[#E8EAF0] break-words">
             {statusMessage}
           </span>
 

@@ -623,7 +623,7 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
         )}
 
         {/* ── Audio controls bar (shown for audio, and also for video) ── */}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {/* Play/Pause */}
           <button
             onClick={togglePlay}
@@ -654,7 +654,7 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
 
           {/* Progress bar (click or drag to scrub) */}
           <div
-            className="flex-1 h-2.5 rounded-full cursor-pointer relative flex items-center select-none touch-none"
+            className="flex-1 min-w-[140px] h-2.5 rounded-full cursor-pointer relative flex items-center select-none touch-none"
             style={{ background: "#1E222D" }}
             onPointerDown={handleProgressPointerDown}
             onPointerMove={handleProgressPointerMove}
@@ -711,8 +711,8 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
         </div>
 
         {/* ── Volume mixer ── */}
-        <div className="flex items-center gap-2 pt-0.5">
-          <span className="text-[11px] text-[#8892A4] shrink-0 w-24">Original Audio</span>
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 pt-0.5">
+          <span className="text-[11px] text-[#8892A4] shrink-0 sm:w-24">Original Audio</span>
           <button
             onClick={() => {
               if (originalVolume > 0) {

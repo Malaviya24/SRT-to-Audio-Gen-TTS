@@ -239,7 +239,7 @@ const SegmentRow = React.memo(function SegmentRow({
         .join(" ")}
     >
       {/* ── top metadata row ──────────────────────────────────────── */}
-      <div className="flex items-center gap-2 select-none">
+      <div className="flex flex-wrap items-center gap-2 select-none">
         {/* checkbox */}
         <button
           className="flex-shrink-0 text-[#8892A4] hover:text-[#E8EAF0] transition-colors"
@@ -531,7 +531,7 @@ const SegmentRow = React.memo(function SegmentRow({
             ref={textareaRef}
             className={[
               "w-full bg-transparent border-none outline-none resize-none",
-              "text-[#E8EAF0] text-[13px] leading-relaxed pl-7 pr-2",
+              "text-[#E8EAF0] text-[13px] leading-relaxed pl-2 sm:pl-7 pr-2",
               "placeholder-[#8892A4]/40 min-h-[48px]",
               isGenerating ? "opacity-50 cursor-not-allowed" : "",
             ]

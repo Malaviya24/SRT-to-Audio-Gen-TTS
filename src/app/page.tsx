@@ -693,11 +693,11 @@ export default function Home() {
           flex: 1,
           display: "flex",
           flexDirection: "column",
-          paddingTop: "56px",
         }}
       >
         {/* Media Preview (collapsible) */}
-        <MediaPreview
+        <div className="px-3 sm:px-4 pt-3">
+          <MediaPreview
           ref={mediaPreviewRef}
           mediaFile={mediaFile}
           mediaURL={mediaURL}
@@ -745,10 +745,11 @@ export default function Home() {
               `Added ${freezeDur.toFixed(1)}s Freeze+Zoom at ${atTime.toFixed(1)}s (Segment #${targetSeg.id})`
             );
           }}
-        />
+          />
+        </div>
 
         {/* Waveform Timeline */}
-        <div style={{ padding: "12px 16px 0" }}>
+        <div className="px-3 sm:px-4 pt-3">
           <WaveformTimeline
             mediaURL={mediaURL}
             segments={segments}
@@ -766,7 +767,7 @@ export default function Home() {
         </div>
 
         {/* Search + Status Bar */}
-        <div style={{ padding: "8px 16px 0" }}>
+        <div className="px-3 sm:px-4 pt-2">
           <SearchAndStatusBar
             segments={segments}
             onSearchMatch={handleSearchMatch}
