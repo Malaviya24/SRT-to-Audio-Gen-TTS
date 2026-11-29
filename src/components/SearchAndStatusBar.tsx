@@ -13,6 +13,8 @@ interface SearchAndStatusBarProps {
   onCtaClick: () => void;
   secondaryCtaLabel?: string;
   onSecondaryCtaClick?: () => void;
+  secondaryCtaLabel2?: string;
+  onSecondaryCtaClick2?: () => void;
   isLoading: boolean;
   ttsProgress: number; // 0-100
   onDismissStatus: () => void;
@@ -58,6 +60,8 @@ export default function SearchAndStatusBar({
   onCtaClick,
   secondaryCtaLabel,
   onSecondaryCtaClick,
+  secondaryCtaLabel2,
+  onSecondaryCtaClick2,
   isLoading,
   ttsProgress,
   onDismissStatus,
@@ -247,6 +251,17 @@ export default function SearchAndStatusBar({
               className="apple-btn px-3 py-1.5 rounded-full text-xs font-semibold bg-[#5AC8FA]/15 hover:bg-[#5AC8FA]/25 text-[#5AC8FA] border border-[#5AC8FA]/35 shrink-0 disabled:opacity-50"
             >
               {secondaryCtaLabel}
+            </button>
+          )}
+
+          {/* Secondary CTA button 2 (e.g. ⚡ Auto Speed-Up All Short) */}
+          {secondaryCtaLabel2 && onSecondaryCtaClick2 && (
+            <button
+              onClick={onSecondaryCtaClick2}
+              disabled={isLoading}
+              className="apple-btn px-3 py-1.5 rounded-full text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/35 shrink-0 disabled:opacity-50"
+            >
+              {secondaryCtaLabel2}
             </button>
           )}
 

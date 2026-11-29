@@ -281,6 +281,14 @@ export default function Home() {
     }
 
     setTtsProgress(0);
+    const hasPending = segments.some((s) => s.syncStatus === "pending");
+    if (hasPending) {
+      setStatusMessage(`${segments.length} segments loaded · Supertonic 3 Ready`);
+      setStatusType("info");
+      setCtaLabel("Generate All TTS →");
+      return;
+    }
+
     const overruns = getOverrunSegments(segments).filter((s) => !s.freezeExtend);
     if (overruns.length > 0) {
       setStatusMessage(
@@ -888,11 +896,21 @@ export default function Home() {
               else if (ctaLabel.includes("Download")) handleExport("wav");
             }}
             secondaryCtaLabel={(() => {
-              const isGen = segments.some((s) => s.syncStatus === "generating");
-              if (isGen) return undefined;
+              const hasUnfinished = segments.some(
+                (s) => s.syncStatus === "pending" || s.syncStatus === "generating"
+              );
+              if (hasUnfinished) return undefined;
               if (getOverrunSegments(segments).some((s) => !s.freezeExtend)) {
                 return "⏸ Auto Freeze+Zoom All";
               }
+              return undefined;
+            })()}
+            onSecondaryCtaClick={handleAutoFreezeZoomAll}
+            secondaryCtaLabel2={(() => {
+              const hasUnfinished = segments.some(
+                (s) => s.syncStatus === "pending" || s.syncStatus === "generating"
+              );
+              if (hasUnfinished) return undefined;
               if (
                 segments.some(
                   (s) =>
@@ -901,17 +919,11 @@ export default function Home() {
                     computeShortSpeedFactor(s) > 1.02
                 )
               ) {
-                return "⚡ Auto Speed-Up Short";
+                return "⚡ Auto Speed-Up All Short";
               }
               return undefined;
             })()}
-            onSecondaryCtaClick={() => {
-              if (getOverrunSegments(segments).some((s) => !s.freezeExtend)) {
-                handleAutoFreezeZoomAll();
-              } else {
-                handleAutoSpeedUpAllShort();
-              }
-            }}
+            onSecondaryCtaClick2={handleAutoSpeedUpAllShort}
             isLoading={
               isDownloadingModel ||
               segments.some((s) => s.syncStatus === "generating") ||
