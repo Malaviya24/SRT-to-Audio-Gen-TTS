@@ -1,0 +1,553 @@
+"use client";
+import React, { useState, useRef, useCallback, useEffect } from "react";
+import {
+  Headphones,
+  ChevronDown,
+  ChevronUp,
+  MoreHorizontal,
+  Trash2,
+  RefreshCw,
+  Zap,
+  AlignLeft,
+  CheckSquare,
+  Square,
+  Loader2,
+} from "lucide-react";
+import type { DubbingSegment } from "@/types/dubbing";
+
+// ─── helpers ────────────────────────────────────────────────────────────────
+
+function fmtTime(seconds: number): string {
+  const m = Math.floor(seconds / 60);
+  const s = (seconds % 60).toFixed(1).padStart(4, "0");
+  return `${m}:${s}`;
+}
+
+function truncate(text: string, maxLen = 80): string {
+  if (!text) return "";
+  return text.length > maxLen ? text.slice(0, maxLen) + "…" : text;
+}
+
+// ─── sync badge ─────────────────────────────────────────────────────────────
+
+function SyncBadge({ segment }: { segment: DubbingSegment }) {
+  if (segment.syncStatus === "pending" || segment.syncStatus === "generating")
+    return null;
+
+  if (segment.syncStatus === "fit")
+    return (
+      <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-900/60 text-emerald-400 border border-emerald-700/40">
+        FIT
+      </span>
+    );
+
+  if (segment.syncStatus === "overrun")
+    return (
+      <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-red-900/60 text-red-400 border border-red-700/40">
+        OVERRUN +{segment.overrunSeconds?.toFixed(1)}s
+      </span>
+    );
+
+  if (segment.syncStatus === "short")
+    return (
+      <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-700/60 text-slate-400 border border-slate-600/40">
+        SHORT
+      </span>
+    );
+
+  if (segment.syncStatus === "error")
+    return (
+      <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-orange-900/60 text-orange-400 border border-orange-700/40">
+        ERR
+      </span>
+    );
+
+  return null;
+}
+
+// ─── dropdown menu ───────────────────────────────────────────────────────────
+
+interface DropdownMenuProps {
+  onRegenerate: () => void;
+  onAutoFit: () => void;
+  onSnapToOriginal: () => void;
+  onDelete: () => void;
+  onClose: () => void;
+  hasOriginal: boolean;
+}
+
+function DropdownMenu({
+  onRegenerate,
+  onAutoFit,
+  onSnapToOriginal,
+  onDelete,
+  onClose,
+  hasOriginal,
+}: DropdownMenuProps) {
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    function handleClick(e: MouseEvent) {
+      if (ref.current && !ref.current.contains(e.target as Node)) {
+        onClose();
+      }
+    }
+    document.addEventListener("mousedown", handleClick);
+    return () => document.removeEventListener("mousedown", handleClick);
+  }, [onClose]);
+
+  const item =
+    "flex items-center gap-2 px-3 py-2 text-sm text-[#C8CDD8] hover:bg-[#1E222D] hover:text-[#E8EAF0] rounded cursor-pointer transition-colors";
+
+  return (
+    <div
+      ref={ref}
+      className="absolute right-0 top-full mt-1 z-50 min-w-[196px] bg-[#12141A] border border-[#1E222D] rounded-lg shadow-2xl shadow-black/50 overflow-hidden py-1"
+      onClick={(e) => e.stopPropagation()}
+    >
+      <button className={item} onClick={() => { onRegenerate(); onClose(); }}>
+        <RefreshCw size={14} className="text-[#8892A4]" />
+        Regenerate
+      </button>
+      <button className={item} onClick={() => { onAutoFit(); onClose(); }}>
+        <Zap size={14} className="text-[#8892A4]" />
+        Auto-Fit Speed
+      </button>
+      {hasOriginal && (
+        <button className={item} onClick={() => { onSnapToOriginal(); onClose(); }}>
+          <AlignLeft size={14} className="text-[#8892A4]" />
+          Snap to Original Timing
+        </button>
+      )}
+      <div className="border-t border-[#1E222D] my-1" />
+      <button
+        className="flex items-center gap-2 px-3 py-2 text-sm text-red-400 hover:bg-red-900/20 rounded cursor-pointer transition-colors w-full"
+        onClick={() => { onDelete(); onClose(); }}
+      >
+        <Trash2 size={14} />
+        Delete Segment
+      </button>
+    </div>
+  );
+}
+
+// ─── main component ──────────────────────────────────────────────────────────
+
+interface SegmentRowProps {
+  segment: DubbingSegment;
+  index: number;
+  freezeOffsetSeconds?: number;
+  neededFreezeSeconds?: number;
+  currentTime?: number;
+  isActive: boolean;
+  showOriginal: boolean;
+  globalVoice: string;
+  globalSteps: number;
+  onTextChange: (id: number, text: string) => void;
+  onVoiceChange: (id: number, voice: string) => void;
+  onSpeedChange: (id: number, speed: number | "auto") => void;
+  onStepsChange: (id: number, steps: number) => void;
+  onSelect: (id: number, selected: boolean) => void;
+  onPreview: (id: number) => void;
+  onRegenerate: (id: number) => void;
+  onAutoFit: (id: number) => void;
+  onToggleFreezeExtend: (id: number) => void;
+  onAddManualFreeze: (id: number, atTime: number, duration: number) => void;
+  onRemoveManualFreeze: (id: number, freezeId: string) => void;
+  onSnapToOriginal: (id: number) => void;
+  onDelete: (id: number) => void;
+  onToggleShowOriginal: (id: number) => void;
+}
+
+const SegmentRow = React.memo(function SegmentRow({
+  segment,
+  index,
+  freezeOffsetSeconds = 0,
+  neededFreezeSeconds,
+  currentTime = 0,
+  isActive,
+  showOriginal,
+  globalVoice,
+  globalSteps,
+  onTextChange,
+  onVoiceChange,
+  onSpeedChange,
+  onStepsChange,
+  onSelect,
+  onPreview,
+  onRegenerate,
+  onAutoFit,
+  onToggleFreezeExtend,
+  onAddManualFreeze,
+  onRemoveManualFreeze,
+  onSnapToOriginal,
+  onDelete,
+  onToggleShowOriginal,
+}: SegmentRowProps) {
+  const [expanded, setExpanded] = useState(true);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [manualFreezeSec, setManualFreezeSec] = useState("2.0");
+  const [manualAtOffset, setManualAtOffset] = useState("");
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const isGenerating = segment.syncStatus === "generating";
+  const duration = segment.endTime - segment.startTime;
+
+  // voice/speed label
+  const voiceLabel =
+    segment.voice && segment.voice !== globalVoice
+      ? segment.voice
+      : "Speaker 1";
+  const speedLabel =
+    segment.speed === "auto" ? "Auto" : `${segment.speed}×`;
+
+  const handleTextChange = useCallback(
+    (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+      onTextChange(segment.id, e.target.value);
+      // auto-resize
+      const el = e.target;
+      el.style.height = "auto";
+      el.style.height = el.scrollHeight + "px";
+    },
+    [onTextChange, segment.id]
+  );
+
+  // auto-resize on mount/text change
+  useEffect(() => {
+    if (textareaRef.current) {
+      textareaRef.current.style.height = "auto";
+      textareaRef.current.style.height =
+        textareaRef.current.scrollHeight + "px";
+    }
+  }, [segment.text]);
+
+  const hasOriginal =
+    !!segment.originalText ||
+    segment.originalStartTime !== undefined ||
+    segment.originalEndTime !== undefined;
+
+  return (
+    <div
+      className={[
+        "segment-row relative w-full border-b border-[#1E222D] py-3 px-4 transition-colors",
+        isActive
+          ? "bg-indigo-950/20 border-l-2 border-l-indigo-500"
+          : "border-l-2 border-l-transparent hover:bg-white/[0.015]",
+        isGenerating ? "opacity-80" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
+    >
+      {/* ── top metadata row ──────────────────────────────────────── */}
+      <div className="flex items-center gap-2 select-none">
+        {/* checkbox */}
+        <button
+          className="flex-shrink-0 text-[#8892A4] hover:text-[#E8EAF0] transition-colors"
+          onClick={() => onSelect(segment.id, !segment.selected)}
+          aria-label={segment.selected ? "Deselect" : "Select"}
+        >
+          {segment.selected ? (
+            <CheckSquare size={15} className="text-indigo-400" />
+          ) : (
+            <Square size={15} />
+          )}
+        </button>
+
+        {/* timestamp (+ shifted export timestamp when earlier Freeze+Zoom is active) */}
+        <span className="font-mono text-[11px] text-[#8892A4] tabular-nums flex-shrink-0">
+          {fmtTime(segment.startTime)}
+          {freezeOffsetSeconds > 0 && (
+            <span
+              className="ml-1 text-[10px] text-cyan-400"
+              title="Shifted export timestamp after earlier Freeze+Zoom extensions"
+            >
+              → {fmtTime(segment.startTime + freezeOffsetSeconds)}
+            </span>
+          )}
+        </span>
+
+        {/* duration pill */}
+        <span className="text-[10px] text-[#8892A4]/60 flex-shrink-0 font-mono tabular-nums">
+          {duration.toFixed(1)}s
+        </span>
+
+        {/* sync badge */}
+        <SyncBadge segment={segment} />
+
+        {/* Freeze & Zoom Video button on overrun */}
+        {segment.syncStatus === "overrun" && (
+          <button
+            onClick={() => onToggleFreezeExtend(segment.id)}
+            className={`text-[10px] font-medium px-2 py-0.5 rounded border transition-colors flex-shrink-0 ${
+              segment.freezeExtend
+                ? "bg-cyan-950/70 text-cyan-300 border-cyan-600/50"
+                : "bg-[#0B0C10] text-[#8892A4] border-[#1E222D] hover:text-cyan-300 hover:border-cyan-600/40"
+            }`}
+            title="Pause & smoothly zoom the video at the end of this line so the audio finishes before the next scene"
+          >
+            {segment.freezeExtend
+              ? `⏸ Freeze+Zoom ON (+${(neededFreezeSeconds ?? ((segment.overrunSeconds ?? 0) + 0.05)).toFixed(1)}s)`
+              : "⏸ Freeze+Zoom Video"}
+          </button>
+        )}
+
+        {/* interactive per-segment voice & speed selectors */}
+        <div className="flex items-center gap-1.5 flex-1 min-w-0">
+          <select
+            value={segment.voice || globalVoice}
+            onChange={(e) => onVoiceChange(segment.id, e.target.value)}
+            className="bg-[#0B0C10] text-[#A8B2C4] border border-[#1E222D] rounded px-1.5 py-0.5 text-[11px] focus:outline-none focus:border-[#3B5998] cursor-pointer hover:text-[#E8EAF0]"
+            title="Voice for this segment"
+          >
+            {["M1", "M2", "M3", "M4", "M5", "F1", "F2", "F3", "F4", "F5"].map(
+              (v) => (
+                <option key={v} value={v}>
+                  {v === globalVoice ? `${v} (Default)` : v}
+                </option>
+              )
+            )}
+          </select>
+
+          <select
+            value={segment.speed === "auto" ? "auto" : String(segment.speed)}
+            onChange={(e) => {
+              const val = e.target.value;
+              onSpeedChange(segment.id, val === "auto" ? "auto" : Number(val));
+            }}
+            className="bg-[#0B0C10] text-[#A8B2C4] border border-[#1E222D] rounded px-1.5 py-0.5 text-[11px] focus:outline-none focus:border-[#3B5998] cursor-pointer hover:text-[#E8EAF0]"
+            title="Speed for this segment"
+          >
+            <option value="auto">Auto</option>
+            <option value="0.85">0.85×</option>
+            <option value="0.95">0.95×</option>
+            <option value="1">1.0×</option>
+            <option value="1.1">1.1×</option>
+            <option value="1.2">1.2×</option>
+            <option value="1.35">1.35×</option>
+          </select>
+        </div>
+
+        {/* right side controls */}
+        <div className="flex items-center gap-1 flex-shrink-0">
+          {/* generating spinner */}
+          {isGenerating && (
+            <Loader2
+              size={14}
+              className="text-indigo-400 animate-spin mr-1"
+            />
+          )}
+
+          {/* preview headphones */}
+          <button
+            className={`p-1 rounded hover:bg-white/5 transition-colors disabled:opacity-30 ${
+              segment.audioBuffer
+                ? "text-[#4A6EC3] hover:text-[#E8EAF0]"
+                : "text-[#8892A4] hover:text-[#E8EAF0]"
+            }`}
+            onClick={() => onPreview(segment.id)}
+            disabled={isGenerating}
+            title={
+              segment.audioBuffer
+                ? "Play generated TTS audio"
+                : "Generate & preview TTS for this line"
+            }
+          >
+            <Headphones size={14} />
+          </button>
+
+          {/* more actions */}
+          <div className="relative">
+            <button
+              className="p-1 rounded text-[#8892A4] hover:text-[#E8EAF0] hover:bg-white/5 transition-colors"
+              onClick={() => setMenuOpen((v) => !v)}
+              title="More actions"
+            >
+              <MoreHorizontal size={14} />
+            </button>
+            {menuOpen && (
+              <DropdownMenu
+                onRegenerate={() => onRegenerate(segment.id)}
+                onAutoFit={() => onAutoFit(segment.id)}
+                onSnapToOriginal={() => onSnapToOriginal(segment.id)}
+                onDelete={() => onDelete(segment.id)}
+                onClose={() => setMenuOpen(false)}
+                hasOriginal={hasOriginal}
+              />
+            )}
+          </div>
+
+          {/* delete shortcut */}
+          <button
+            className="p-1 rounded text-[#8892A4] hover:text-red-400 hover:bg-red-900/10 transition-colors"
+            onClick={() => onDelete(segment.id)}
+            title="Delete segment"
+          >
+            <Trash2 size={14} />
+          </button>
+
+          {/* expand/collapse */}
+          <button
+            className="p-1 rounded text-[#8892A4] hover:text-[#E8EAF0] hover:bg-white/5 transition-colors"
+            onClick={() => setExpanded((v) => !v)}
+            title={expanded ? "Collapse" : "Expand"}
+          >
+            {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+          </button>
+        </div>
+      </div>
+
+      {/* ── Manual Freeze & Zoom Planner (when Freeze+Zoom is ON) ─── */}
+      {segment.freezeExtend &&
+        segment.syncStatus === "overrun" &&
+        (segment.overrunSeconds ?? 0) > 0 && (() => {
+          const totalNeeded = Number(
+            (neededFreezeSeconds ?? (segment.overrunSeconds ?? 0) + 0.05).toFixed(2)
+          );
+          const manuals = segment.manualFreezes ?? [];
+          const manualSum = Number(
+            manuals.reduce((acc, m) => acc + m.duration, 0).toFixed(2)
+          );
+          const remainingAtEnd = Number(Math.max(0, totalNeeded - manualSum).toFixed(2));
+          const playheadInSegment =
+            currentTime >= segment.startTime && currentTime <= segment.endTime
+              ? currentTime
+              : (segment.startTime + segment.endTime) / 2;
+          const targetAtTime =
+            manualAtOffset.trim() !== "" && Number.isFinite(Number(manualAtOffset))
+              ? Math.max(
+                  segment.startTime,
+                  Math.min(segment.endTime, segment.startTime + Number(manualAtOffset))
+                )
+              : playheadInSegment;
+
+          return (
+            <div className="mt-2 ml-6 rounded-lg px-3 py-2 text-[11px] bg-cyan-950/20 border border-cyan-500/25 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-cyan-200 font-mono">
+                  <span>Needed: {totalNeeded.toFixed(1)}s</span>
+                  <span className="text-[#8892A4]">·</span>
+                  <span>Manual: {manualSum.toFixed(1)}s</span>
+                  <span className="text-[#8892A4]">·</span>
+                  <span className={remainingAtEnd > 0 ? "text-amber-300" : "text-emerald-300"}>
+                    Auto at end: {remainingAtEnd.toFixed(1)}s
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <label className="flex items-center gap-1 text-[#8892A4]">
+                    <span>@+s</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={Number(duration.toFixed(1))}
+                      step={0.1}
+                      placeholder={(playheadInSegment - segment.startTime).toFixed(1)}
+                      value={manualAtOffset}
+                      onChange={(e) => setManualAtOffset(e.target.value)}
+                      className="w-14 bg-[#0B0C10] border border-[#1E222D] rounded px-1.5 py-0.5 text-[#E8EAF0] font-mono text-[11px] outline-none focus:border-cyan-500"
+                      title="Seconds into this segment (leave blank to use video playhead)"
+                    />
+                  </label>
+                  <label className="flex items-center gap-1 text-[#8892A4]">
+                    <span>Hold</span>
+                    <input
+                      type="number"
+                      min={0.2}
+                      max={30}
+                      step={0.5}
+                      value={manualFreezeSec}
+                      onChange={(e) => setManualFreezeSec(e.target.value)}
+                      className="w-14 bg-[#0B0C10] border border-[#1E222D] rounded px-1.5 py-0.5 text-[#E8EAF0] font-mono text-[11px] outline-none focus:border-cyan-500"
+                      title="Freeze duration in seconds"
+                    />
+                  </label>
+                  <button
+                    onClick={() => {
+                      const dur = Math.max(0.2, Number(manualFreezeSec) || 1);
+                      onAddManualFreeze(segment.id, targetAtTime, dur);
+                    }}
+                    className="px-2 py-0.5 rounded bg-cyan-700/60 hover:bg-cyan-600/80 text-white font-medium transition-colors"
+                    title="Add manual freeze & zoom point inside this segment"
+                  >
+                    + Add Freeze ({fmtTime(targetAtTime)})
+                  </button>
+                </div>
+              </div>
+
+              {manuals.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {manuals.map((m) => (
+                    <span
+                      key={m.id}
+                      className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#0B0C10] border border-cyan-500/30 text-cyan-300 font-mono text-[10px]"
+                    >
+                      ⏸ {fmtTime(m.atTime)} · {m.duration.toFixed(1)}s
+                      <button
+                        onClick={() => onRemoveManualFreeze(segment.id, m.id)}
+                        className="text-[#8892A4] hover:text-red-400 font-bold"
+                        title="Remove manual freeze"
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
+      {/* ── body (collapsible) ────────────────────────────────────── */}
+      {expanded && (
+        <div className="mt-2">
+          {/* dual-SRT original reference */}
+          {showOriginal && hasOriginal && (
+            <div className="flex items-start gap-2 mb-1.5 pl-7">
+              <p className="text-[11px] text-[#8892A4]/70 italic flex-1 leading-relaxed">
+                <span className="not-italic text-[#8892A4]/50 mr-1">Orig:</span>
+                {segment.originalStartTime !== undefined &&
+                  segment.originalEndTime !== undefined && (
+                    <span className="font-mono mr-1 text-[#8892A4]/50">
+                      {fmtTime(segment.originalStartTime)} →{" "}
+                      {fmtTime(segment.originalEndTime)} ·{" "}
+                    </span>
+                  )}
+                {truncate(segment.originalText ?? "", 80)}
+              </p>
+              {(segment.originalStartTime !== undefined) && (
+                <button
+                  className="flex-shrink-0 text-[10px] px-2 py-0.5 rounded bg-indigo-900/50 text-indigo-400 border border-indigo-700/40 hover:bg-indigo-800/60 transition-colors"
+                  onClick={() => onSnapToOriginal(segment.id)}
+                  title="Snap timing to original"
+                >
+                  Snap
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* editable text area */}
+          <textarea
+            ref={textareaRef}
+            className={[
+              "w-full bg-transparent border-none outline-none resize-none",
+              "text-[#E8EAF0] text-[13px] leading-relaxed pl-7 pr-2",
+              "placeholder-[#8892A4]/40 min-h-[48px]",
+              isGenerating ? "opacity-50 cursor-not-allowed" : "",
+            ]
+              .filter(Boolean)
+              .join(" ")}
+            value={segment.text}
+            onChange={handleTextChange}
+            disabled={isGenerating}
+            placeholder="Enter translated text…"
+            rows={1}
+            spellCheck={false}
+          />
+        </div>
+      )}
+    </div>
+  );
+});
+
+export default SegmentRow;

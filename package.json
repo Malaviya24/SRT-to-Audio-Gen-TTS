@@ -1,0 +1,36 @@
+{
+  "name": "dubbing-studio",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "next lint",
+    "postinstall": "node scripts/copy-ffmpeg.mjs"
+  },
+  "dependencies": {
+    "@ffmpeg/core": "^0.12.10",
+    "@ffmpeg/ffmpeg": "^0.12.15",
+    "@ffmpeg/util": "^0.12.2",
+    "@huggingface/transformers": "^4.3.2",
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "autoprefixer": "^10.7.0",
+    "eslint": "^10.16.0",
+    "eslint-config-next": "^16.4.6",
+    "lucide-react": "^1.82.0",
+    "next": "^15.5.29",
+    "onnxruntime-web": "^1.31.1",
+    "postcss": "^8.5.34",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwindcss": "^4.3.5",
+    "wavesurfer.js": "^8.1.1"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3"
+  }
+}

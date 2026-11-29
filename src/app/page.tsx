@@ -1,0 +1,958 @@
+"use client";
+
+import React, { useState, useEffect, useCallback, useRef } from "react";
+
+// Components
+import TopBar from "@/components/TopBar";
+import MediaPreview, { type MediaPreviewHandle } from "@/components/MediaPreview";
+import WaveformTimeline from "@/components/WaveformTimeline";
+import SearchAndStatusBar from "@/components/SearchAndStatusBar";
+import SegmentList from "@/components/SegmentList";
+import ModelDownloadModal, { type ModelDownloadStats } from "@/components/ModelDownloadModal";
+import VoiceSamplesModal, { DEFAULT_SAMPLE_TEXT, VOICE_PRESETS } from "@/components/VoiceSamplesModal";
+
+// Lib
+import {
+  parseSRT,
+  alignSRTSegments,
+  exportSRT,
+  validateSRTComparison,
+} from "@/lib/srtParser";
+import {
+  computeSyncStatus,
+  computeAutoFitSpeed,
+  getOverrunSegments,
+  getFreezePoints,
+} from "@/lib/syncEngine";
+import { stitchAudio } from "@/lib/audioStitcher";
+
+// Types
+import type { DubbingSegment, GlobalSettings, ExportFormat } from "@/types/dubbing";
+
+export default function Home() {
+  // ─── State ───────────────────────────────────────────────────────────────
+  const [mediaFile, setMediaFile] = useState<File | null>(null);
+  const [mediaURL, setMediaURL] = useState<string | null>(null);
+  const [isVideo, setIsVideo] = useState(false);
+  const [segments, setSegments] = useState<DubbingSegment[]>([]);
+  const [originalSegments, setOriginalSegments] = useState<DubbingSegment[]>([]);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [activeSegmentId, setActiveSegmentId] = useState<number | null>(null);
+  const [showOriginal, setShowOriginal] = useState(false);
+  const [searchHighlightId, setSearchHighlightId] = useState<number | null>(null);
+  const [statusMessage, setStatusMessage] = useState("Supertonic 3 model not downloaded · Click Download Model to start");
+  const [statusType, setStatusType] = useState<"info" | "warning" | "success" | "error">("info");
+  const [ctaLabel, setCtaLabel] = useState("Download Model ↓");
+  const [ttsProgress, setTtsProgress] = useState(0);
+  const [srtError, setSrtError] = useState<string | null>(null);
+  const [modelReady, setModelReady] = useState(false);
+  const [isModelCached, setIsModelCached] = useState(false);
+  const [isDownloadingModel, setIsDownloadingModel] = useState(false);
+  const [showDownloadModal, setShowDownloadModal] = useState(false);
+  const [modelError, setModelError] = useState<string | null>(null);
+  const [downloadStats, setDownloadStats] = useState<ModelDownloadStats>({
+    progress: 0,
+    downloadedBytes: 0,
+    totalBytes: 0,
+    remainingBytes: 0,
+    speedBytesPerSec: 0,
+    currentFile: "",
+  });
+  const [showVoiceSamples, setShowVoiceSamples] = useState(false);
+  const [sampleText, setSampleText] = useState(DEFAULT_SAMPLE_TEXT.hi);
+  const [loadingSampleVoice, setLoadingSampleVoice] = useState<string | null>(null);
+  const [playingSampleVoice, setPlayingSampleVoice] = useState<string | null>(null);
+  const [cachedSampleVoices, setCachedSampleVoices] = useState<Set<string>>(new Set());
+  const [isExporting, setIsExporting] = useState(false);
+  const [originalVolume, setOriginalVolume] = useState(0.12);
+  const [settings, setSettings] = useState<GlobalSettings>({
+    lang: "hi",
+    voice: "M2",
+    speed: 1.0,
+    steps: 5,
+  });
+
+  // ─── Refs ─────────────────────────────────────────────────────────────────
+  const ttsWorkerRef = useRef<Worker | null>(null);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const scheduledSourcesRef = useRef<AudioBufferSourceNode[]>([]);
+  const previewSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const pendingPreviewIdRef = useRef<number | null>(null);
+  const sampleAudioCacheRef = useRef<Map<string, AudioBuffer>>(new Map());
+  const pendingSampleMapRef = useRef<Map<number, { voice: string; cacheKey: string }>>(new Map());
+  const sampleCounterRef = useRef(-1000);
+  const mediaPreviewRef = useRef<MediaPreviewHandle | null>(null);
+  const segmentsRef = useRef<DubbingSegment[]>([]);
+  segmentsRef.current = segments;
+  const ttsQueueRef = useRef<number[]>([]);
+  const isProcessingQueueRef = useRef(false);
+
+  const playAudioBuffer = useCallback((buffer: AudioBuffer, onEndedCb?: () => void) => {
+    const ctx = audioContextRef.current ?? new AudioContext();
+    audioContextRef.current = ctx;
+    if (ctx.state === "suspended") {
+      void ctx.resume();
+    }
+    if (previewSourceRef.current) {
+      try {
+        previewSourceRef.current.stop();
+        previewSourceRef.current.disconnect();
+      } catch {
+        // already stopped
+      }
+      previewSourceRef.current = null;
+    }
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(ctx.destination);
+    source.onended = () => {
+      if (previewSourceRef.current === source) {
+        previewSourceRef.current = null;
+      }
+      onEndedCb?.();
+    };
+    previewSourceRef.current = source;
+    source.start();
+  }, []);
+
+  // ─── TTS Worker Setup ─────────────────────────────────────────────────────
+  useEffect(() => {
+    const worker = new Worker(
+      new URL("../workers/tts.worker.ts", import.meta.url),
+      { type: "module" }
+    );
+    ttsWorkerRef.current = worker;
+
+    worker.onmessage = (e) => {
+      const { type, payload } = e.data;
+
+      if (type === "INIT_DONE") {
+        setModelReady(true);
+        setIsModelCached(true);
+        setIsDownloadingModel(false);
+        setShowDownloadModal(false);
+        setModelError(null);
+        setTtsProgress(0);
+        setStatusMessage("Supertonic 3 Ready (Cached in Browser)");
+        setStatusType("success");
+        setCtaLabel("Generate All TTS →");
+      }
+
+      if (type === "DOWNLOAD_PROGRESS") {
+        setDownloadStats(payload);
+        setTtsProgress(payload.progress);
+        setStatusMessage(payload.message);
+      }
+
+      if (type === "PROGRESS") {
+        setTtsProgress(payload.progress);
+        setStatusMessage(payload.message);
+      }
+
+      if (type === "INIT_ERROR") {
+        setIsDownloadingModel(false);
+        setTtsProgress(0);
+        setModelError(payload.error);
+        setStatusMessage("⚠ TTS model failed to load: " + payload.error);
+        setStatusType("error");
+      }
+
+      if (type === "SYNTHESIZE_DONE") {
+        const { segmentId, audioBuffer: rawBuffer, duration: audioDur } = payload;
+        const ctx = audioContextRef.current ?? new AudioContext();
+        audioContextRef.current = ctx;
+        ctx.decodeAudioData(rawBuffer).then((decoded) => {
+          const sampleMeta = pendingSampleMapRef.current.get(segmentId);
+          if (sampleMeta) {
+            pendingSampleMapRef.current.delete(segmentId);
+            sampleAudioCacheRef.current.set(sampleMeta.cacheKey, decoded);
+            setCachedSampleVoices((prev) => new Set(prev).add(sampleMeta.voice));
+            setLoadingSampleVoice(null);
+            setPlayingSampleVoice(sampleMeta.voice);
+            playAudioBuffer(decoded, () => setPlayingSampleVoice(null));
+            return;
+          }
+
+          setSegments((prev) =>
+            prev.map((s) => {
+              if (s.id !== segmentId) return s;
+              const updated: DubbingSegment = {
+                ...s,
+                audioBuffer: decoded,
+                audioDuration: audioDur,
+              };
+              return computeSyncStatus(updated);
+            })
+          );
+          setTtsProgress(0);
+          if (pendingPreviewIdRef.current === segmentId) {
+            pendingPreviewIdRef.current = null;
+            const segForPreview = segmentsRef.current.find((s) => s.id === segmentId);
+            if (segForPreview && mediaPreviewRef.current) {
+              const updatedSeg = computeSyncStatus({
+                ...segForPreview,
+                audioBuffer: decoded,
+                audioDuration: audioDur,
+              });
+              mediaPreviewRef.current.previewSegment(updatedSeg, decoded);
+            } else {
+              playAudioBuffer(decoded);
+            }
+          }
+          if (isProcessingQueueRef.current) {
+            pumpTtsQueue();
+          }
+        });
+      }
+
+      if (type === "SYNTHESIZE_ERROR") {
+        if (pendingSampleMapRef.current.has(payload.segmentId)) {
+          pendingSampleMapRef.current.delete(payload.segmentId);
+          setLoadingSampleVoice(null);
+          setStatusMessage("⚠ Voice sample failed: " + payload.error);
+          setStatusType("error");
+          return;
+        }
+        if (pendingPreviewIdRef.current === payload.segmentId) {
+          pendingPreviewIdRef.current = null;
+        }
+        setSegments((prev) =>
+          prev.map((s) =>
+            s.id === payload.segmentId ? { ...s, syncStatus: "error" } : s
+          )
+        );
+        if (isProcessingQueueRef.current) {
+          pumpTtsQueue();
+        }
+      }
+    };
+
+    // Check if Supertonic 3 is already cached in browser CacheStorage; do NOT auto-download if not cached
+    const checkCacheAndMaybeLoad = async () => {
+      try {
+        if ("caches" in window) {
+          const cache = await caches.open("transformers-cache");
+          const keys = await cache.keys();
+          const hasCachedModel = keys.some((req) =>
+            req.url.includes("Supertonic-3-ONNX")
+          );
+          if (hasCachedModel) {
+            setIsModelCached(true);
+            setStatusMessage("Loading cached Supertonic 3 from browser...");
+            worker.postMessage({ type: "INIT" });
+            return;
+          }
+        }
+      } catch {
+        // Ignore cache inspection errors and ask user before downloading
+      }
+      setModelReady(false);
+      setIsModelCached(false);
+      setCtaLabel("Download Model ↓");
+    };
+
+    void checkCacheAndMaybeLoad();
+
+    return () => worker.terminate();
+  }, []);
+
+  // ─── Status Updates ───────────────────────────────────────────────────────
+  useEffect(() => {
+    if (!modelReady || srtError) return;
+    const overruns = getOverrunSegments(segments).filter((s) => !s.freezeExtend);
+    if (overruns.length > 0) {
+      setStatusMessage(
+        `${overruns.length} segment${overruns.length > 1 ? "s" : ""} overrun timing`
+      );
+      setStatusType("warning");
+      setCtaLabel("Auto-Sync Overruns →");
+    } else if (segments.length > 0) {
+      const allDone = segments.every(
+        (s) => s.syncStatus !== "pending" && s.syncStatus !== "generating"
+      );
+      if (allDone) {
+        setStatusMessage(`${segments.length} segments ready · Export available`);
+        setStatusType("success");
+        setCtaLabel("Download Synced Audio →");
+      } else {
+        setStatusMessage(`${segments.length} segments loaded · Supertonic 3 Ready`);
+        setCtaLabel("Generate All TTS →");
+      }
+    }
+  }, [segments, modelReady, srtError]);
+
+  const handlePlayVoiceSample = useCallback(
+    (voice: string) => {
+      if (!modelReady) {
+        setShowVoiceSamples(false);
+        setShowDownloadModal(true);
+        return;
+      }
+      const trimmed = sampleText.trim();
+      if (!trimmed || !ttsWorkerRef.current) return;
+
+      const cacheKey = `${settings.lang}:${voice}:${trimmed}`;
+      const cached = sampleAudioCacheRef.current.get(cacheKey);
+      if (cached) {
+        setPlayingSampleVoice(voice);
+        playAudioBuffer(cached, () => setPlayingSampleVoice(null));
+        return;
+      }
+
+      const sampleId = --sampleCounterRef.current;
+      pendingSampleMapRef.current.set(sampleId, { voice, cacheKey });
+      setLoadingSampleVoice(voice);
+      ttsWorkerRef.current.postMessage({
+        type: "SYNTHESIZE",
+        payload: {
+          segmentId: sampleId,
+          text: trimmed,
+          lang: settings.lang,
+          voice,
+          speed: settings.speed,
+          steps: settings.steps,
+        },
+      });
+    },
+    [modelReady, sampleText, settings.lang, settings.speed, settings.steps, playAudioBuffer]
+  );
+
+  const handleSettingsChange = useCallback(
+    (patch: Partial<GlobalSettings>) => {
+      setSettings((prev) => {
+        const next = { ...prev, ...patch };
+        if (patch.lang && patch.lang !== prev.lang) {
+          const isUsingDefaultSample = Object.values(DEFAULT_SAMPLE_TEXT).includes(sampleText);
+          if (isUsingDefaultSample) {
+            setSampleText(DEFAULT_SAMPLE_TEXT[patch.lang] ?? DEFAULT_SAMPLE_TEXT.en);
+          }
+          setCachedSampleVoices(new Set());
+        }
+        if (patch.voice && patch.voice !== prev.voice) {
+          setSegments((segs) =>
+            segs.map((s) =>
+              s.voice === prev.voice && s.syncStatus === "pending"
+                ? { ...s, voice: patch.voice! }
+                : s
+            )
+          );
+        }
+        return next;
+      });
+    },
+    [sampleText]
+  );
+
+  const handleStartModelDownload = useCallback(() => {
+    if (!ttsWorkerRef.current) return;
+    setModelError(null);
+    setIsDownloadingModel(true);
+    setShowDownloadModal(true);
+    setDownloadStats({
+      progress: 0,
+      downloadedBytes: 0,
+      totalBytes: 0,
+      remainingBytes: 0,
+      speedBytesPerSec: 0,
+      currentFile: "Connecting to Hugging Face...",
+    });
+    ttsWorkerRef.current.postMessage({ type: "INIT" });
+  }, []);
+
+  // ─── Handlers ─────────────────────────────────────────────────────────────
+  const handleMediaUpload = useCallback(
+    (file: File) => {
+      if (mediaURL) URL.revokeObjectURL(mediaURL);
+      const url = URL.createObjectURL(file);
+      setMediaFile(file);
+      setMediaURL(url);
+      setIsVideo(file.type.startsWith("video/"));
+      setStatusMessage(`Media loaded: ${file.name}`);
+    },
+    [mediaURL]
+  );
+
+  const handleTranslatedSRT = useCallback(
+    (content: string) => {
+      const parsed = parseSRT(content).map((s) => ({
+        ...s,
+        voice: settings.voice,
+      }));
+      if (parsed.length === 0) {
+        setSrtError("⚠ Invalid or empty Translated .srt file — no subtitle blocks found.");
+        setStatusMessage("⚠ Invalid or empty Translated .srt file — no subtitle blocks found.");
+        setStatusType("error");
+        return;
+      }
+
+      const aligned = originalSegments.length
+        ? alignSRTSegments(originalSegments, parsed)
+        : parsed;
+      setSegments(aligned);
+
+      if (originalSegments.length > 0) {
+        const validation = validateSRTComparison(originalSegments, parsed);
+        if (!validation.isMatch || validation.severity === "error") {
+          setSrtError(validation.message);
+          setStatusMessage(validation.message);
+          setStatusType("error");
+          setCtaLabel(modelReady ? "Generate All TTS →" : "Download Model ↓");
+          return;
+        }
+        if (validation.severity === "warning") {
+          setSrtError(validation.message);
+          setStatusMessage(validation.message);
+          setStatusType("warning");
+          setCtaLabel(modelReady ? "Generate All TTS →" : "Download Model ↓");
+          return;
+        }
+      }
+
+      setSrtError(null);
+      const count = parsed.length;
+      setStatusMessage(
+        modelReady
+          ? `${count} segments loaded · Supertonic 3 Ready`
+          : `${count} segments loaded · Download Supertonic 3 to synthesize`
+      );
+      setStatusType("info");
+      setCtaLabel(modelReady ? "Generate All TTS →" : "Download Model ↓");
+    },
+    [originalSegments, modelReady, settings.voice]
+  );
+
+  const handleOriginalSRT = useCallback(
+    (content: string) => {
+      const parsed = parseSRT(content).map((s) => ({
+        ...s,
+        voice: settings.voice,
+      }));
+      if (parsed.length === 0) {
+        setSrtError("⚠ Invalid or empty Original .srt file — no subtitle blocks found.");
+        setStatusMessage("⚠ Invalid or empty Original .srt file — no subtitle blocks found.");
+        setStatusType("error");
+        return;
+      }
+
+      setOriginalSegments(parsed);
+      setShowOriginal(true);
+
+      if (segments.length > 0) {
+        setSegments((prev) => alignSRTSegments(parsed, prev));
+        const validation = validateSRTComparison(parsed, segments);
+        if (!validation.isMatch || validation.severity === "error") {
+          setSrtError(validation.message);
+          setStatusMessage(validation.message);
+          setStatusType("error");
+          return;
+        }
+        if (validation.severity === "warning") {
+          setSrtError(validation.message);
+          setStatusMessage(validation.message);
+          setStatusType("warning");
+          return;
+        }
+        setSrtError(null);
+        setStatusMessage(validation.message);
+        setStatusType("success");
+      } else {
+        setSrtError(null);
+        setStatusMessage(`Original .srt loaded (${parsed.length} segments) · Now upload Translated .srt`);
+        setStatusType("info");
+      }
+    },
+    [segments]
+  );
+
+  const postSynthesizeForSegment = useCallback(
+    (seg: DubbingSegment, speedOverride?: number) => {
+      if (!ttsWorkerRef.current) return;
+      const effectiveSpeed =
+        speedOverride ?? (seg.speed === "auto" ? settings.speed : seg.speed);
+      ttsWorkerRef.current.postMessage({
+        type: "SYNTHESIZE",
+        payload: {
+          segmentId: seg.id,
+          text: seg.text,
+          lang: settings.lang,
+          voice: seg.voice ?? settings.voice,
+          speed: effectiveSpeed,
+          steps: seg.steps ?? settings.steps,
+        },
+      });
+    },
+    [settings]
+  );
+
+  const pumpTtsQueue = useCallback(() => {
+    if (ttsQueueRef.current.length === 0) {
+      isProcessingQueueRef.current = false;
+      return;
+    }
+    const nextId = ttsQueueRef.current.shift()!;
+    const seg = segmentsRef.current.find((s) => s.id === nextId);
+    if (!seg) {
+      pumpTtsQueue();
+      return;
+    }
+    isProcessingQueueRef.current = true;
+    postSynthesizeForSegment(seg);
+  }, [postSynthesizeForSegment]);
+
+  const generateTTS = useCallback(
+    (segId: number, speedOverride?: number) => {
+      if (!modelReady) {
+        setShowDownloadModal(true);
+        return;
+      }
+      const seg = segmentsRef.current.find((s) => s.id === segId);
+      if (!seg || !ttsWorkerRef.current) return;
+      setSegments((prev) =>
+        prev.map((s) =>
+          s.id === segId ? { ...s, syncStatus: "generating" } : s
+        )
+      );
+      postSynthesizeForSegment(seg, speedOverride);
+    },
+    [modelReady, postSynthesizeForSegment]
+  );
+
+  const generateAllTTS = useCallback(() => {
+    if (!modelReady) {
+      setShowDownloadModal(true);
+      return;
+    }
+    const current = segmentsRef.current;
+    if (current.length === 0) return;
+    setSegments((prev) =>
+      prev.map((s) => ({ ...s, syncStatus: "generating" }))
+    );
+    ttsQueueRef.current = current.map((s) => s.id);
+    setStatusMessage(`Generating TTS for ${current.length} segments...`);
+    setTtsProgress(1);
+    if (!isProcessingQueueRef.current) {
+      pumpTtsQueue();
+    }
+  }, [modelReady, pumpTtsQueue]);
+
+  const handleAutoFreezeZoomAll = useCallback(() => {
+    const overruns = getOverrunSegments(segmentsRef.current);
+    if (overruns.length === 0) return;
+    setSegments((prev) =>
+      prev.map((s) =>
+        s.syncStatus === "overrun" ? { ...s, freezeExtend: true } : s
+      )
+    );
+    setStatusMessage(
+      `Enabled Freeze+Zoom on ${overruns.length} overrunning segment(s)`
+    );
+    setStatusType("success");
+  }, []);
+
+  const handleAutoFitSegment = useCallback(
+    (segId: number) => {
+      const seg = segments.find((s) => s.id === segId);
+      if (!seg) return;
+      const newSpeed = computeAutoFitSpeed(seg);
+      setSegments((prev) =>
+        prev.map((s) => (s.id === segId ? { ...s, speed: newSpeed } : s))
+      );
+      generateTTS(segId, newSpeed);
+    },
+    [segments, generateTTS]
+  );
+
+  const handleAutoSyncAllOverruns = useCallback(() => {
+    const overruns = segments.filter((s) => s.syncStatus === "overrun");
+    overruns.forEach((s) => handleAutoFitSegment(s.id));
+    setStatusMessage(`Auto-fitting ${overruns.length} overrun segments...`);
+  }, [segments, handleAutoFitSegment]);
+
+  const handleExport = useCallback(
+    async (format: ExportFormat) => {
+      if (segments.length === 0) return;
+      setIsExporting(true);
+      setStatusMessage("Exporting...");
+      try {
+        const wav = await stitchAudio(segments, duration);
+        if (format === "wav") {
+          const blob = new Blob([wav], { type: "audio/wav" });
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(blob);
+          a.download = "dubbed_audio.wav";
+          a.click();
+        } else if (format === "mp4" && mediaFile) {
+          const { muxVideoWithAudio } = await import("@/lib/videoMuxer");
+          const freezePoints = getFreezePoints(segments);
+          let dims = { width: 1280, height: 720 };
+          if (freezePoints.length > 0 && mediaURL) {
+            setStatusMessage(
+              `Rendering MP4 with ${freezePoints.length} Freeze+Zoom extension(s)...`
+            );
+            dims = await new Promise<{ width: number; height: number }>((resolve) => {
+              const v = document.createElement("video");
+              v.src = mediaURL;
+              v.onloadedmetadata = () =>
+                resolve({
+                  width: v.videoWidth || 1280,
+                  height: v.videoHeight || 720,
+                });
+              v.onerror = () => resolve({ width: 1280, height: 720 });
+            });
+          }
+          const blob = await muxVideoWithAudio(
+            mediaFile,
+            wav,
+            false,
+            originalVolume,
+            freezePoints,
+            dims
+          );
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(blob);
+          a.download = "dubbed_video.mp4";
+          a.click();
+        }
+        setStatusMessage("Export complete!");
+        setStatusType("success");
+      } catch (err: any) {
+        setStatusMessage("Export failed: " + err.message);
+        setStatusType("error");
+      } finally {
+        setIsExporting(false);
+      }
+    },
+    [segments, duration, mediaFile, originalVolume]
+  );
+
+  const handlePreviewSegment = useCallback(
+    (segId: number) => {
+      const seg = segments.find((s) => s.id === segId);
+      if (!seg) return;
+      if (seg.audioBuffer) {
+        setActiveSegmentId(seg.id);
+        if (mediaFile && mediaPreviewRef.current) {
+          mediaPreviewRef.current.previewSegment(seg);
+        } else {
+          playAudioBuffer(seg.audioBuffer);
+        }
+        return;
+      }
+      setActiveSegmentId(seg.id);
+      pendingPreviewIdRef.current = segId;
+      generateTTS(segId);
+    },
+    [segments, mediaFile, playAudioBuffer, generateTTS]
+  );
+
+  const handleSearchMatch = useCallback(
+    (index: number) => {
+      if (segments[index]) setSearchHighlightId(segments[index].id);
+    },
+    [segments]
+  );
+
+  const handleReplaceAll = useCallback((find: string, replace: string) => {
+    if (!find) return;
+    const escaped = find.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const regex = new RegExp(escaped, "gi");
+    setSegments((prev) =>
+      prev.map((s) => ({
+        ...s,
+        text: s.text.replace(regex, replace),
+      }))
+    );
+  }, []);
+
+  // ─── Render ───────────────────────────────────────────────────────────────
+  return (
+    <div
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        minHeight: "100vh",
+        background: "#0B0C10",
+      }}
+    >
+      <TopBar
+        onMediaUpload={handleMediaUpload}
+        onTranslatedSRTUpload={handleTranslatedSRT}
+        onOriginalSRTUpload={handleOriginalSRT}
+        settings={settings}
+        onSettingsChange={handleSettingsChange}
+        onOpenVoiceSamples={() => setShowVoiceSamples(true)}
+        onExport={handleExport}
+        hasMedia={!!mediaFile}
+        hasVideo={isVideo}
+        isExporting={isExporting}
+      />
+
+      <div
+        style={{
+          flex: 1,
+          display: "flex",
+          flexDirection: "column",
+          paddingTop: "56px",
+        }}
+      >
+        {/* Media Preview (collapsible) */}
+        <MediaPreview
+          ref={mediaPreviewRef}
+          mediaFile={mediaFile}
+          mediaURL={mediaURL}
+          isVideo={isVideo}
+          segments={segments}
+          currentTime={currentTime}
+          onTimeUpdate={setCurrentTime}
+          onDurationChange={setDuration}
+          originalVolume={originalVolume}
+          onOriginalVolumeChange={setOriginalVolume}
+          onAddFreezeAtTime={(atTime, freezeDur) => {
+            if (segments.length === 0) return;
+            // Find segment containing atTime, or nearest segment
+            let targetSeg =
+              segments.find((s) => atTime >= s.startTime && atTime <= s.endTime) ??
+              segments.reduce((best, cur) =>
+                Math.abs((cur.startTime + cur.endTime) / 2 - atTime) <
+                Math.abs((best.startTime + best.endTime) / 2 - atTime)
+                  ? cur
+                  : best
+              );
+            const clampedAt = Math.max(
+              targetSeg.startTime,
+              Math.min(targetSeg.endTime, atTime)
+            );
+            setSegments((prev) =>
+              prev.map((s) => {
+                if (s.id !== targetSeg.id) return s;
+                return {
+                  ...s,
+                  freezeExtend: true,
+                  manualFreezes: [
+                    ...(s.manualFreezes ?? []),
+                    {
+                      id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                      atTime: clampedAt,
+                      duration: freezeDur,
+                    },
+                  ],
+                };
+              })
+            );
+            setActiveSegmentId(targetSeg.id);
+            setStatusMessage(
+              `Added ${freezeDur.toFixed(1)}s Freeze+Zoom at ${atTime.toFixed(1)}s (Segment #${targetSeg.id})`
+            );
+          }}
+        />
+
+        {/* Waveform Timeline */}
+        <div style={{ padding: "12px 16px 0" }}>
+          <WaveformTimeline
+            mediaURL={mediaURL}
+            segments={segments}
+            currentTime={currentTime}
+            onSeek={setCurrentTime}
+            onSegmentClick={(id) => setActiveSegmentId(id)}
+            onSegmentRegionUpdate={(id, start, end) =>
+              setSegments((prev) =>
+                prev.map((s) =>
+                  s.id === id ? { ...s, startTime: start, endTime: end } : s
+                )
+              )
+            }
+          />
+        </div>
+
+        {/* Search + Status Bar */}
+        <div style={{ padding: "8px 16px 0" }}>
+          <SearchAndStatusBar
+            segments={segments}
+            onSearchMatch={handleSearchMatch}
+            onReplaceAll={handleReplaceAll}
+            statusMessage={statusMessage}
+            statusType={statusType}
+            ctaLabel={ctaLabel}
+            onCtaClick={() => {
+              if (ctaLabel.includes("Download Model")) setShowDownloadModal(true);
+              else if (ctaLabel.includes("Generate")) generateAllTTS();
+              else if (ctaLabel.includes("Auto-Sync")) handleAutoSyncAllOverruns();
+              else if (ctaLabel.includes("Download")) handleExport("wav");
+            }}
+            secondaryCtaLabel={
+              getOverrunSegments(segments).some((s) => !s.freezeExtend)
+                ? "⏸ Auto Freeze+Zoom All"
+                : undefined
+            }
+            onSecondaryCtaClick={handleAutoFreezeZoomAll}
+            isLoading={isDownloadingModel || (ttsProgress > 0 && ttsProgress < 100)}
+            ttsProgress={ttsProgress}
+            onDismissStatus={() => setStatusType("info")}
+          />
+        </div>
+
+        {/* Segment List */}
+        <div
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            padding: "8px 0 32px",
+          }}
+        >
+          <SegmentList
+            segments={segments}
+            currentTime={currentTime}
+            activeSegmentId={activeSegmentId}
+            showOriginal={showOriginal}
+            settings={settings}
+            onTextChange={(id, text) =>
+              setSegments((prev) =>
+                prev.map((s) =>
+                  s.id === id
+                    ? {
+                        ...s,
+                        text,
+                        audioBuffer: undefined,
+                        audioDuration: undefined,
+                        syncStatus: "pending",
+                      }
+                    : s
+                )
+              )
+            }
+            onVoiceChange={(id, voice) =>
+              setSegments((prev) =>
+                prev.map((s) =>
+                  s.id === id
+                    ? {
+                        ...s,
+                        voice,
+                        audioBuffer: undefined,
+                        audioDuration: undefined,
+                        syncStatus: "pending",
+                      }
+                    : s
+                )
+              )
+            }
+            onSpeedChange={(id, speed) =>
+              setSegments((prev) =>
+                prev.map((s) =>
+                  s.id === id
+                    ? {
+                        ...s,
+                        speed,
+                        audioBuffer: undefined,
+                        audioDuration: undefined,
+                        syncStatus: "pending",
+                      }
+                    : s
+                )
+              )
+            }
+            onStepsChange={(id, steps) =>
+              setSegments((prev) =>
+                prev.map((s) => (s.id === id ? { ...s, steps } : s))
+              )
+            }
+            onSelect={(id, selected) =>
+              setSegments((prev) =>
+                prev.map((s) => (s.id === id ? { ...s, selected } : s))
+              )
+            }
+            onPreviewSegment={handlePreviewSegment}
+            onRegenerateSegment={generateTTS}
+            onAutoFitSegment={handleAutoFitSegment}
+            onToggleFreezeExtend={(id) =>
+              setSegments((prev) =>
+                prev.map((s) =>
+                  s.id === id ? { ...s, freezeExtend: !s.freezeExtend } : s
+                )
+              )
+            }
+            onAddManualFreeze={(id, atTime, dur) =>
+              setSegments((prev) =>
+                prev.map((s) => {
+                  if (s.id !== id) return s;
+                  const existing = s.manualFreezes ?? [];
+                  return {
+                    ...s,
+                    manualFreezes: [
+                      ...existing,
+                      {
+                        id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                        atTime,
+                        duration: dur,
+                      },
+                    ],
+                  };
+                })
+              )
+            }
+            onRemoveManualFreeze={(id, freezeId) =>
+              setSegments((prev) =>
+                prev.map((s) =>
+                  s.id === id
+                    ? {
+                        ...s,
+                        manualFreezes: (s.manualFreezes ?? []).filter(
+                          (m) => m.id !== freezeId
+                        ),
+                      }
+                    : s
+                )
+              )
+            }
+            onSnapToOriginal={(id) =>
+              setSegments((prev) =>
+                prev.map((s) => {
+                  if (s.id !== id || !s.originalStartTime) return s;
+                  return {
+                    ...s,
+                    startTime: s.originalStartTime,
+                    endTime: s.originalEndTime ?? s.endTime,
+                  };
+                })
+              )
+            }
+            onDeleteSegment={(id) =>
+              setSegments((prev) => prev.filter((s) => s.id !== id))
+            }
+            onToggleShowOriginalForSegment={() => setShowOriginal((p) => !p)}
+            searchHighlightId={searchHighlightId}
+          />
+        </div>
+      </div>
+
+      <ModelDownloadModal
+        isOpen={showDownloadModal}
+        isDownloading={isDownloadingModel}
+        isCached={isModelCached}
+        error={modelError}
+        stats={downloadStats}
+        onStartDownload={handleStartModelDownload}
+        onClose={() => setShowDownloadModal(false)}
+      />
+
+      <VoiceSamplesModal
+        isOpen={showVoiceSamples}
+        lang={settings.lang}
+        defaultVoice={settings.voice}
+        modelReady={modelReady}
+        sampleText={sampleText}
+        onSampleTextChange={(txt) => {
+          setSampleText(txt);
+          setCachedSampleVoices(new Set());
+        }}
+        loadingVoice={loadingSampleVoice}
+        playingVoice={playingSampleVoice}
+        cachedVoices={cachedSampleVoices}
+        onPlaySample={handlePlayVoiceSample}
+        onSelectDefaultVoice={(voice) => handleSettingsChange({ voice })}
+        onOpenDownloadModel={() => setShowDownloadModal(true)}
+        onClose={() => setShowVoiceSamples(false)}
+      />
+    </div>
+  );
+}
