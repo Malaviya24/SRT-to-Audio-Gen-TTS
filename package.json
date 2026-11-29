@@ -2,10 +2,12 @@
   "name": "dubbing-studio",
   "version": "0.1.0",
   "private": true,
+  "main": "electron/main.js",
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "build:android": "node scripts/build-android.mjs",
+    "build:windows": "node scripts/build-windows.mjs",
     "start": "next start",
     "lint": "next lint",
     "postinstall": "node scripts/copy-ffmpeg.mjs"
@@ -35,6 +37,15 @@
   },
   "devDependencies": {
     "@capacitor/cli": "^8.6.3",
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8",
     "typescript": "^5.9.3"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "electron",
+      "onnxruntime-node",
+      "protobufjs"
+    ]
   }
 }

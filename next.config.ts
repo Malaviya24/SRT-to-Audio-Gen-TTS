@@ -1,9 +1,9 @@
 import type { NextConfig } from "next";
 
-const isCapacitorBuild = process.env.CAPACITOR_BUILD === "1";
+const isStaticExport = process.env.CAPACITOR_BUILD === "1" || process.env.ELECTRON_BUILD === "1";
 
 const nextConfig: NextConfig = {
-  ...(isCapacitorBuild
+  ...(isStaticExport
     ? {
         output: "export",
         images: { unoptimized: true },

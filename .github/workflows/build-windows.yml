@@ -1,0 +1,56 @@
+name: Build Windows PC App
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Build static export & Package Windows Executable
+        run: node scripts/build-windows.mjs
+        env:
+          ELECTRON_BUILD: "1"
+
+      - name: Upload Windows Installers Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DubStudio-Windows-PC
+          path: dist-electron/*.exe
+
+      - name: Publish Windows App to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-windows
+          name: DubStudio Windows PC App (Latest)
+          body: |
+            ## DubStudio for Windows PC (64-bit)
+
+            - **DubStudio-Setup-*.exe**: Full Windows Installer with Desktop and Start Menu shortcuts.
+            - **DubStudio-*.exe (Portable)**: Standalone portable executable. Run directly without installation.
+
+            Features:
+            - Safe Windows desktop sandbox (context isolation + secure native save dialogs)
+            - Hardware-accelerated WebGPU & SharedArrayBuffer support
+            - Full offline AI dubbing studio
+          files: dist-electron/*.exe
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

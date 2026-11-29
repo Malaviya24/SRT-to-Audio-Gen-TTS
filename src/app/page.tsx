@@ -667,7 +667,28 @@ export default function Home() {
             AndroidDownloader?: {
               saveBase64File: (base64: string, name: string, mime: string) => void;
             };
+            ElectronAPI?: {
+              saveFile: (opts: { filename: string; mimeType: string; base64Data: string }) => Promise<boolean>;
+            };
           };
+
+          // Native Windows PC desktop save dialog
+          if (win.ElectronAPI?.saveFile) {
+            const b64 = await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onloadend = () => {
+                const dataUrl = (reader.result as string) || "";
+                const base64 = dataUrl.split(",")[1] || "";
+                resolve(base64);
+              };
+              reader.onerror = reject;
+              reader.readAsDataURL(blob);
+            });
+            await win.ElectronAPI.saveFile({ filename, mimeType, base64Data: b64 });
+            return;
+          }
+
+          // Android APK native downloads
           if (win.AndroidDownloader) {
             const b64 = await new Promise<string>((resolve, reject) => {
               const reader = new FileReader();
@@ -682,6 +703,8 @@ export default function Home() {
             win.AndroidDownloader.saveBase64File(b64, filename, mimeType);
             return;
           }
+
+          // Standard browser download
           const a = document.createElement("a");
           a.href = URL.createObjectURL(blob);
           a.download = filename;
