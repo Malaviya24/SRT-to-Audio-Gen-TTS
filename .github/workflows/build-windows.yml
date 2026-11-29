@@ -42,7 +42,7 @@ jobs:
         with:
           tag_name: latest-windows
           name: DubStudio Windows PC App (Latest)
-          overwrite: true
+          overwrite_files: true
           body: |
             ## DubStudio for Windows PC (64-bit)
 
