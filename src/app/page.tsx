@@ -10,6 +10,7 @@ import SearchAndStatusBar from "@/components/SearchAndStatusBar";
 import SegmentList from "@/components/SegmentList";
 import ModelDownloadModal, { type ModelDownloadStats } from "@/components/ModelDownloadModal";
 import VoiceSamplesModal, { DEFAULT_SAMPLE_TEXT, VOICE_PRESETS } from "@/components/VoiceSamplesModal";
+import ExportProgressModal from "@/components/ExportProgressModal";
 
 // Lib
 import {
@@ -65,6 +66,10 @@ export default function Home() {
   const [playingSampleVoice, setPlayingSampleVoice] = useState<string | null>(null);
   const [cachedSampleVoices, setCachedSampleVoices] = useState<Set<string>>(new Set());
   const [isExporting, setIsExporting] = useState(false);
+  const [exportFormatState, setExportFormatState] = useState<ExportFormat>("mp4");
+  const [exportProgress, setExportProgress] = useState(0);
+  const [exportStage, setExportStage] = useState("");
+  const [exportStartedAtMs, setExportStartedAtMs] = useState<number | null>(null);
   const [originalVolume, setOriginalVolume] = useState(0.12);
   const [settings, setSettings] = useState<GlobalSettings>({
     lang: "hi",
@@ -618,18 +623,27 @@ export default function Home() {
     async (format: ExportFormat) => {
       if (segments.length === 0) return;
       setIsExporting(true);
+      setExportFormatState(format);
+      setExportProgress(5);
+      setExportStage("Stitching dubbed audio timeline...");
+      setExportStartedAtMs(Date.now());
       setStatusMessage("Exporting...");
       try {
         const wav = await stitchAudio(segments, duration);
         if (format === "wav") {
+          setExportProgress(100);
+          setExportStage("Preparing WAV download...");
           const blob = new Blob([wav], { type: "audio/wav" });
           const a = document.createElement("a");
           a.href = URL.createObjectURL(blob);
           a.download = "dubbed_audio.wav";
           a.click();
         } else if (format === "mp4" && mediaFile) {
+          setExportProgress(12);
+          setExportStage("Initializing FFmpeg.wasm...");
           const { muxVideoWithAudio } = await import("@/lib/videoMuxer");
           const freezePoints = getFreezePoints(segments);
+          const totalFreezeSec = freezePoints.reduce((acc, fp) => acc + fp.duration, 0);
           let dims = { width: 1280, height: 720 };
           if (freezePoints.length > 0 && mediaURL) {
             setStatusMessage(
@@ -652,7 +666,12 @@ export default function Home() {
             false,
             originalVolume,
             freezePoints,
-            dims
+            dims,
+            (pct, stage) => {
+              setExportProgress(pct);
+              if (stage) setExportStage(stage);
+            },
+            duration + totalFreezeSec
           );
           const a = document.createElement("a");
           a.href = URL.createObjectURL(blob);
@@ -666,9 +685,12 @@ export default function Home() {
         setStatusType("error");
       } finally {
         setIsExporting(false);
+        setExportProgress(0);
+        setExportStage("");
+        setExportStartedAtMs(null);
       }
     },
-    [segments, duration, mediaFile, originalVolume]
+    [segments, duration, mediaFile, mediaURL, originalVolume]
   );
 
   const handlePreviewSegment = useCallback(
@@ -1003,6 +1025,14 @@ export default function Home() {
         onSelectDefaultVoice={(voice) => handleSettingsChange({ voice })}
         onOpenDownloadModel={() => setShowDownloadModal(true)}
         onClose={() => setShowVoiceSamples(false)}
+      />
+
+      <ExportProgressModal
+        isOpen={isExporting}
+        format={exportFormatState}
+        progress={exportProgress}
+        stage={exportStage}
+        startedAtMs={exportStartedAtMs}
       />
     </div>
   );

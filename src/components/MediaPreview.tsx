@@ -622,11 +622,6 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
             >
               {largeVideo ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
             </button>
-            {freezeZoomInfo && (
-              <div className="absolute top-2 right-2 px-2 py-1 rounded bg-black/75 border border-cyan-500/40 text-[11px] font-mono text-cyan-300">
-                ⏸ Freeze &amp; Zoom (+{freezeZoomInfo.duration.toFixed(1)}s)
-              </div>
-            )}
           </div>
         )}
 

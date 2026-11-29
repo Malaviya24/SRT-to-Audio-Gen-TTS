@@ -84,8 +84,11 @@ export async function muxVideoWithAudio(
   mixOriginal: boolean,
   originalVolume = 0.12,
   freezePoints: FreezePoint[] = [],
-  videoDimensions: { width: number; height: number } = { width: 1280, height: 720 }
+  videoDimensions: { width: number; height: number } = { width: 1280, height: 720 },
+  onProgress?: (percent: number, stage?: string) => void,
+  expectedDurationSec?: number
 ): Promise<Blob> {
+  onProgress?.(10, "Loading FFmpeg.wasm...");
   const ffmpeg = await loadFFmpeg();
 
   const ext = videoFile.name.split(".").pop()?.toLowerCase() || "mp4";
@@ -93,6 +96,7 @@ export async function muxVideoWithAudio(
   const inputAudioName = "dubbed.wav";
   const outputName = "output.mp4";
 
+  onProgress?.(20, "Loading video & dubbed audio into FFmpeg...");
   await ffmpeg.writeFile(inputVideoName, await fetchFile(videoFile));
   await ffmpeg.writeFile(inputAudioName, new Uint8Array(audioWav));
 
@@ -101,9 +105,42 @@ export async function muxVideoWithAudio(
     logs.push(message);
     if (logs.length > 30) logs.shift();
   };
+  const progressHandler = ({
+    progress,
+    time,
+  }: {
+    progress: number;
+    time: number;
+  }) => {
+    let pct = 0;
+    if (Number.isFinite(progress) && progress > 0 && progress <= 1.2) {
+      pct = Math.min(99, Math.round(25 + Math.min(1, progress) * 73));
+    } else if (expectedDurationSec && expectedDurationSec > 0 && time > 0) {
+      // time from FFmpeg.wasm is in microseconds
+      const sec = time / 1_000_000;
+      const ratio = Math.min(1, sec / expectedDurationSec);
+      pct = Math.min(99, Math.round(25 + ratio * 73));
+    }
+    if (pct > 0) {
+      onProgress?.(
+        pct,
+        freezePoints.length > 0
+          ? `Rendering Freeze+Zoom & muxing MP4 (${pct}%)...`
+          : `Muxing MP4 (${pct}%)...`
+      );
+    }
+  };
+
   ffmpeg.on("log", logHandler);
+  ffmpeg.on("progress", progressHandler);
 
   try {
+    onProgress?.(
+      25,
+      freezePoints.length > 0
+        ? "Rendering Freeze+Zoom frames & encoding MP4..."
+        : "Muxing video & audio (-c:v copy)..."
+    );
     let exitCode = 0;
 
     if (freezePoints.length > 0) {
@@ -194,10 +231,12 @@ export async function muxVideoWithAudio(
     }
 
     const data = await ffmpeg.readFile(outputName);
+    onProgress?.(100, "Finalizing MP4 download...");
     const bytes = data instanceof Uint8Array ? data : new TextEncoder().encode(String(data));
     return new Blob([new Uint8Array(bytes)], { type: "video/mp4" });
   } finally {
     ffmpeg.off("log", logHandler);
+    ffmpeg.off("progress", progressHandler);
     try { await ffmpeg.deleteFile(inputVideoName); } catch {}
     try { await ffmpeg.deleteFile(inputAudioName); } catch {}
     try { await ffmpeg.deleteFile(outputName); } catch {}
