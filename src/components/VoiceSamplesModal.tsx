@@ -59,16 +59,11 @@ export default function VoiceSamplesModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      style={{ background: "rgba(5, 6, 10, 0.78)", backdropFilter: "blur(6px)" }}
+      className="animate-apple-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
+      style={{ background: "rgba(4, 5, 9, 0.72)", backdropFilter: "blur(14px)" }}
     >
       <div
-        className="w-full max-w-2xl rounded-2xl p-6 shadow-2xl max-h-[85vh] flex flex-col"
-        style={{
-          background: "#12141A",
-          border: "1px solid #1E222D",
-          color: "#E8EAF0",
-        }}
+        className="animate-apple-modal apple-modal w-full max-w-2xl rounded-2xl p-6 max-h-[85vh] flex flex-col text-[#F5F5F7]"
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-3 mb-4">

@@ -1,12 +1,14 @@
 @import "tailwindcss";
 
 :root {
-  --bg-main: #0B0C10;
-  --bg-surface: #12141A;
-  --bg-border: #1E222D;
-  --accent: #3B5998;
-  --text-primary: #E8EAF0;
-  --text-secondary: #8892A4;
+  --bg-main: #06070A;
+  --bg-surface: rgba(20, 22, 29, 0.76);
+  --bg-elevated: rgba(28, 31, 40, 0.84);
+  --bg-border: rgba(255, 255, 255, 0.08);
+  --accent: #0A84FF;
+  --accent-hover: #409CFF;
+  --text-primary: #F5F5F7;
+  --text-secondary: #8E95A5;
 }
 
 * {
@@ -16,15 +18,22 @@
 html,
 body {
   background-color: var(--bg-main);
+  background-image:
+    radial-gradient(ellipse 80% 45% at 50% -10%, rgba(10, 132, 255, 0.11), transparent 70%),
+    radial-gradient(ellipse 60% 35% at 85% 15%, rgba(94, 92, 230, 0.07), transparent 65%);
+  background-attachment: fixed;
   color: var(--text-primary);
-  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", Inter, "Segoe UI", Roboto, sans-serif;
   margin: 0;
   padding: 0;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
 }
 
 .mono {
-  font-family: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: "SF Mono", "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
 }
 
 textarea {
@@ -36,21 +45,122 @@ textarea:focus {
   outline: none;
 }
 
-/* Dark studio scrollbar */
+/* Apple Glass Surfaces */
+.apple-glass {
+  background: rgba(16, 18, 24, 0.72);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+}
+
+.apple-card {
+  background: linear-gradient(180deg, rgba(24, 27, 35, 0.85) 0%, rgba(16, 18, 24, 0.88) 100%);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 10px 30px -10px rgba(0, 0, 0, 0.65);
+}
+
+.apple-modal {
+  background: linear-gradient(180deg, rgba(28, 31, 40, 0.92) 0%, rgba(18, 20, 27, 0.95) 100%);
+  backdrop-filter: blur(32px) saturate(190%);
+  -webkit-backdrop-filter: blur(32px) saturate(190%);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    0 24px 64px rgba(0, 0, 0, 0.75);
+}
+
+/* Tactile Apple button feel */
+.apple-btn {
+  transition: transform 0.16s cubic-bezier(0.25, 1, 0.5, 1),
+              background-color 0.2s ease,
+              border-color 0.2s ease,
+              box-shadow 0.2s ease,
+              color 0.2s ease;
+}
+
+.apple-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+/* Smooth Apple Keyframes */
+@keyframes appleModalIn {
+  0% {
+    opacity: 0;
+    transform: scale(0.95) translateY(10px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes appleSlideDown {
+  0% {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes appleFadeIn {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes appleShimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(200%);
+  }
+}
+
+.animate-apple-modal {
+  animation: appleModalIn 0.28s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-apple-backdrop {
+  animation: appleFadeIn 0.22s ease-out forwards;
+}
+
+.animate-apple-slide {
+  animation: appleSlideDown 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.apple-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.28), transparent);
+  animation: appleShimmer 1.6s infinite;
+}
+
+/* macOS-style subtle scrollbar */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
 }
 
 ::-webkit-scrollbar-track {
-  background: var(--bg-main);
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #252A37;
-  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #353C4E;
+  background: rgba(255, 255, 255, 0.26);
 }

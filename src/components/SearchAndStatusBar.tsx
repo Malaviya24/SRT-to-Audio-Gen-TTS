@@ -1,6 +1,6 @@
 "use client";
 import React, { useState, useCallback, useMemo } from "react";
-import { ChevronUp, ChevronDown, Replace, Mic, X, Zap, CheckCircle, AlertCircle } from "lucide-react";
+import { ChevronUp, ChevronDown, Replace, Mic, X, Zap, CheckCircle, AlertCircle, Search } from "lucide-react";
 import type { DubbingSegment, SyncStatus } from "@/types/dubbing";
 
 interface SearchAndStatusBarProps {
@@ -111,9 +111,9 @@ export default function SearchAndStatusBar({
     <div className="w-full flex flex-col gap-2">
       {/* ── Search Row ── */}
       <div
-        className="flex items-center gap-2 px-2 py-1.5 rounded-lg border"
-        style={{ background: "#12141A", borderColor: "#1E222D" }}
+        className="flex items-center gap-2 px-3.5 py-2 rounded-xl border border-white/[0.08] bg-white/[0.04] backdrop-blur-md focus-within:border-[#0A84FF]/60 focus-within:ring-2 focus-within:ring-[#0A84FF]/20 transition-all"
       >
+        <Search size={14} className="text-[#8E95A5] shrink-0" />
         {/* Query input */}
         <input
           type="text"
@@ -124,12 +124,12 @@ export default function SearchAndStatusBar({
           }}
           onKeyDown={handleKeyDown}
           placeholder="Search text..."
-          className="flex-1 bg-transparent text-sm text-[#E8EAF0] placeholder-[#8892A4] outline-none"
+          className="flex-1 bg-transparent text-sm text-[#F5F5F7] placeholder-[#8E95A5] outline-none"
         />
 
         {/* Match count */}
         {query.trim() && (
-          <span className="text-xs text-[#8892A4] whitespace-nowrap">
+          <span className="mono text-xs text-[#8E95A5] whitespace-nowrap">
             {totalMatches === 0
               ? "No matches"
               : `${matchIndex + 1} / ${totalMatches}`}
@@ -141,7 +141,7 @@ export default function SearchAndStatusBar({
           onClick={handlePrev}
           disabled={totalMatches === 0}
           title="Previous match (Shift+Enter)"
-          className="p-1 rounded hover:bg-white/10 text-[#8892A4] hover:text-[#E8EAF0] disabled:opacity-30 transition-colors"
+          className="apple-btn p-1 rounded-lg hover:bg-white/10 text-[#8E95A5] hover:text-white disabled:opacity-30"
         >
           <ChevronUp size={15} />
         </button>
@@ -149,7 +149,7 @@ export default function SearchAndStatusBar({
           onClick={handleNext}
           disabled={totalMatches === 0}
           title="Next match (Enter)"
-          className="p-1 rounded hover:bg-white/10 text-[#8892A4] hover:text-[#E8EAF0] disabled:opacity-30 transition-colors"
+          className="apple-btn p-1 rounded-lg hover:bg-white/10 text-[#8E95A5] hover:text-white disabled:opacity-30"
         >
           <ChevronDown size={15} />
         </button>
@@ -158,40 +158,39 @@ export default function SearchAndStatusBar({
         <button
           onClick={() => setShowReplace((v) => !v)}
           title="Toggle Find & Replace"
-          className={`p-1 rounded transition-colors ${
+          className={`apple-btn p-1.5 rounded-lg ${
             showReplace
-              ? "bg-[#3B5998]/40 text-[#818CF8]"
-              : "hover:bg-white/10 text-[#8892A4] hover:text-[#E8EAF0]"
+              ? "bg-[#0A84FF]/25 text-[#409CFF]"
+              : "hover:bg-white/10 text-[#8E95A5] hover:text-white"
           }`}
         >
-          <Replace size={15} />
+          <Replace size={14} />
         </button>
       </div>
 
       {/* ── Find & Replace Panel (collapsible) ── */}
       {showReplace && (
         <div
-          className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg border"
-          style={{ background: "#0B0C10", borderColor: "#1E222D" }}
+          className="animate-apple-slide apple-card flex flex-wrap items-center gap-2 px-3.5 py-2.5 rounded-xl"
         >
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Find..."
-            className="flex-1 min-w-[140px] bg-[#12141A] border border-[#1E222D] rounded px-2 py-1 text-sm text-[#E8EAF0] placeholder-[#8892A4] outline-none focus:border-[#3B5998]"
+            className="flex-1 min-w-[140px] bg-white/[0.04] border border-white/[0.09] rounded-lg px-2.5 py-1.5 text-sm text-[#F5F5F7] placeholder-[#8E95A5] outline-none focus:border-[#0A84FF]"
           />
           <input
             type="text"
             value={replaceText}
             onChange={(e) => setReplaceText(e.target.value)}
             placeholder="Replace with..."
-            className="flex-1 min-w-[140px] bg-[#12141A] border border-[#1E222D] rounded px-2 py-1 text-sm text-[#E8EAF0] placeholder-[#8892A4] outline-none focus:border-[#3B5998]"
+            className="flex-1 min-w-[140px] bg-white/[0.04] border border-white/[0.09] rounded-lg px-2.5 py-1.5 text-sm text-[#F5F5F7] placeholder-[#8E95A5] outline-none focus:border-[#0A84FF]"
           />
           <button
             onClick={handleReplaceAll}
             disabled={!query.trim()}
-            className="px-3 py-1 rounded text-sm font-medium bg-[#3B5998] hover:bg-[#4A6EC3] text-white disabled:opacity-40 transition-colors whitespace-nowrap"
+            className="apple-btn px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-[#0A84FF] hover:bg-[#409CFF] text-white disabled:opacity-40 whitespace-nowrap"
           >
             Replace All
           </button>
@@ -201,7 +200,7 @@ export default function SearchAndStatusBar({
       {/* ── Status Banner ── */}
       {statusMessage && (
         <div
-          className="flex flex-wrap items-center gap-2 sm:gap-3 px-3 sm:px-4 py-2 rounded-lg"
+          className="flex flex-wrap items-center gap-2 sm:gap-3 px-3.5 sm:px-4 py-2.5 rounded-xl backdrop-blur-md transition-all duration-300"
           style={{
             background: style.bg,
             borderStyle: "solid",
@@ -221,21 +220,20 @@ export default function SearchAndStatusBar({
           </span>
 
           {/* Message */}
-          <span className="flex-1 min-w-[180px] text-xs sm:text-sm text-[#E8EAF0] break-words">
+          <span className="flex-1 min-w-[180px] text-xs sm:text-sm text-[#F5F5F7] break-words">
             {statusMessage}
           </span>
 
           {/* Inline progress bar */}
           {ttsProgress > 0 && ttsProgress < 100 && (
             <div
-              className="w-32 h-1.5 rounded-full overflow-hidden shrink-0"
-              style={{ background: "rgba(255,255,255,0.1)" }}
+              className="w-32 h-1.5 rounded-full overflow-hidden shrink-0 bg-white/10"
             >
               <div
-                className="h-full rounded-full transition-all duration-300"
+                className="relative h-full rounded-full transition-all duration-300 apple-shimmer"
                 style={{
                   width: `${ttsProgress}%`,
-                  background: "linear-gradient(to right, #3B5998, #4A6EC3)",
+                  background: "linear-gradient(to right, #0A84FF, #5AC8FA)",
                 }}
               />
             </div>
@@ -246,7 +244,7 @@ export default function SearchAndStatusBar({
             <button
               onClick={onSecondaryCtaClick}
               disabled={isLoading}
-              className="px-3 py-1 rounded text-xs font-semibold bg-cyan-900/60 hover:bg-cyan-800/80 text-cyan-200 border border-cyan-500/40 shrink-0 transition-colors disabled:opacity-50"
+              className="apple-btn px-3 py-1.5 rounded-full text-xs font-semibold bg-[#5AC8FA]/15 hover:bg-[#5AC8FA]/25 text-[#5AC8FA] border border-[#5AC8FA]/35 shrink-0 disabled:opacity-50"
             >
               {secondaryCtaLabel}
             </button>
@@ -257,7 +255,7 @@ export default function SearchAndStatusBar({
             <button
               onClick={onCtaClick}
               disabled={isLoading}
-              className="px-3 py-1 rounded text-xs font-semibold bg-[#3B5998] hover:bg-[#4A6EC3] text-white shrink-0 transition-colors disabled:opacity-50"
+              className="apple-btn px-3.5 py-1.5 rounded-full text-xs font-semibold bg-gradient-to-b from-[#2E94FF] to-[#0A84FF] text-white shadow-[0_2px_10px_rgba(10,132,255,0.3)] hover:brightness-110 shrink-0 disabled:opacity-50"
             >
               {isLoading ? "Working…" : ctaLabel}
             </button>
@@ -266,7 +264,7 @@ export default function SearchAndStatusBar({
           {/* Dismiss */}
           <button
             onClick={onDismissStatus}
-            className="p-0.5 rounded hover:bg-white/10 text-[#8892A4] hover:text-[#E8EAF0] shrink-0 transition-colors"
+            className="apple-btn p-1 rounded-full hover:bg-white/10 text-[#8E95A5] hover:text-white shrink-0"
             title="Dismiss"
           >
             <X size={14} />

@@ -752,12 +752,7 @@ export default function Home() {
   // ─── Render ───────────────────────────────────────────────────────────────
   return (
     <div
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        minHeight: "100vh",
-        background: "#0B0C10",
-      }}
+      className="flex flex-col min-h-screen text-[#F5F5F7]"
     >
       <TopBar
         onMediaUpload={handleMediaUpload}
@@ -883,14 +878,9 @@ export default function Home() {
         </div>
 
         {/* Segment List */}
-        <div
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            padding: "8px 0 32px",
-          }}
-        >
-          <SegmentList
+        <div className="flex flex-col px-3 sm:px-4 pt-3 pb-10">
+          <div className="apple-card rounded-2xl overflow-hidden">
+            <SegmentList
             segments={segments}
             currentTime={currentTime}
             activeSegmentId={activeSegmentId}
@@ -1012,6 +1002,7 @@ export default function Home() {
             onToggleShowOriginalForSegment={() => setShowOriginal((p) => !p)}
             searchHighlightId={searchHighlightId}
           />
+          </div>
         </div>
       </div>
 

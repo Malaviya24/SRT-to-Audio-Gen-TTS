@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "AI Dubbing Studio",
-  description: "Browser-based AI dubbing studio with waveform timeline and local TTS",
+  title: "DubStudio — AI Dubbing Studio",
+  description: "Browser-only AI video & audio dubbing studio with waveform timeline and Supertonic 3 TTS",
 };
 
 export default function RootLayout({
@@ -13,7 +13,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" className="dark">
-      <body className="bg-[#0B0C10] text-[#E8EAF0] antialiased">
+      <body className="bg-[#06070A] text-[#F5F5F7] antialiased selection:bg-[#0A84FF]/30 selection:text-white">
         {children}
       </body>
     </html>

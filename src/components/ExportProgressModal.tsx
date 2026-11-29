@@ -51,16 +51,11 @@ export default function ExportProgressModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      style={{ background: "rgba(5, 6, 10, 0.8)", backdropFilter: "blur(6px)" }}
+      className="animate-apple-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
+      style={{ background: "rgba(4, 5, 9, 0.72)", backdropFilter: "blur(14px)" }}
     >
       <div
-        className="w-full max-w-md rounded-2xl p-6 shadow-2xl"
-        style={{
-          background: "#12141A",
-          border: "1px solid #1E222D",
-          color: "#E8EAF0",
-        }}
+        className="animate-apple-modal apple-modal w-full max-w-md rounded-2xl p-6 text-[#F5F5F7]"
       >
         <div className="flex items-center gap-3 mb-5">
           <div
@@ -85,14 +80,13 @@ export default function ExportProgressModal({
 
         {/* Progress Bar */}
         <div
-          className="w-full h-2.5 rounded-full overflow-hidden mb-4"
-          style={{ background: "#0B0C10", border: "1px solid #1E222D" }}
+          className="w-full h-2.5 rounded-full overflow-hidden mb-4 bg-white/[0.06] border border-white/[0.08]"
         >
           <div
-            className="h-full rounded-full transition-all duration-200"
+            className="relative h-full rounded-full transition-all duration-200 apple-shimmer"
             style={{
               width: `${Math.max(3, clampedPct)}%`,
-              background: "linear-gradient(90deg, #3B5998 0%, #4A6EC3 100%)",
+              background: "linear-gradient(90deg, #0A84FF 0%, #5AC8FA 100%)",
             }}
           />
         </div>

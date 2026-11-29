@@ -578,24 +578,24 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
     if (!mediaURL) {
       return (
         <div
-          className="flex flex-col items-center justify-center gap-3 rounded-xl p-8 min-h-[120px]"
-          style={{ background: "#12141A", border: "1px solid #1E222D" }}
+          className="apple-card flex flex-col items-center justify-center gap-3 rounded-2xl p-8 min-h-[120px] transition-all"
         >
-          <Upload size={28} className="text-[#1E222D]" />
-          <p className="text-sm text-[#8892A4]">Upload a video or audio file to begin</p>
+          <div className="w-11 h-11 rounded-2xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-center shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
+            <Upload size={20} className="text-[#0A84FF]/80" />
+          </div>
+          <p className="text-sm text-[#8E95A5]">Upload a video or audio file to begin</p>
         </div>
       );
     }
 
     return (
       <div
-        className="rounded-xl p-3 flex flex-col gap-3"
-        style={{ background: "#12141A", border: "1px solid #1E222D" }}
+        className="apple-card rounded-2xl p-3.5 sm:p-4 flex flex-col gap-3"
       >
         {/* ── Video element ── */}
         {isVideo && (
           <div
-            className={`relative w-full mx-auto rounded-lg bg-black overflow-hidden ${
+            className={`relative w-full mx-auto rounded-xl bg-black overflow-hidden border border-white/[0.08] shadow-[0_12px_36px_rgba(0,0,0,0.6)] transition-all duration-300 ${
               largeVideo ? "max-w-4xl max-h-[460px]" : "max-w-xl max-h-56"
             }`}
           >
@@ -610,14 +610,14 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
                 aspectRatio: "16/9",
                 transform: freezeZoomInfo ? "scale(1.08)" : "scale(1)",
                 transition: freezeZoomInfo
-                  ? `transform ${freezeZoomInfo.duration}s ease-out`
-                  : "transform 0.25s ease-out",
+                  ? `transform ${freezeZoomInfo.duration}s cubic-bezier(0.22, 1, 0.36, 1)`
+                  : "transform 0.3s cubic-bezier(0.22, 1, 0.36, 1)",
               }}
               {...mediaEventProps}
             />
             <button
               onClick={() => setLargeVideo((v) => !v)}
-              className="absolute bottom-2 right-2 p-1.5 rounded bg-black/70 hover:bg-black/90 text-[#A8B2C4] hover:text-white border border-white/10 transition-colors"
+              className="apple-btn absolute bottom-2.5 right-2.5 p-2 rounded-full bg-black/60 backdrop-blur-md hover:bg-black/80 text-[#E5E7EB] hover:text-white border border-white/15"
               title={largeVideo ? "Compact video size" : "Large video size"}
             >
               {largeVideo ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
@@ -636,25 +636,27 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
         )}
 
         {/* ── Audio controls bar (shown for audio, and also for video) ── */}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2.5">
           {/* Play/Pause */}
           <button
             onClick={togglePlay}
-            className="flex-shrink-0 w-7 h-7 rounded-full flex items-center justify-center
-                       bg-[#3B5998] hover:bg-[#4a6cb5] text-white transition-colors"
+            className="apple-btn flex-shrink-0 w-8 h-8 rounded-full flex items-center justify-center
+                       bg-gradient-to-b from-[#2E94FF] to-[#0A84FF] text-white
+                       shadow-[0_2px_10px_rgba(10,132,255,0.4),inset_0_1px_0_rgba(255,255,255,0.25)]
+                       hover:brightness-110"
           >
-            {isPlaying ? <Pause size={13} /> : <Play size={13} />}
+            {isPlaying ? <Pause size={13} /> : <Play size={13} className="ml-0.5" />}
           </button>
 
           {/* Time (shows both raw and Freeze+Zoom exported duration) */}
-          <span className="text-[11px] tabular-nums text-[#8892A4] shrink-0">
+          <span className="mono text-[11px] text-[#9BA3B4] shrink-0">
             {totalFreezeSeconds > 0 ? (
               <>
                 {formatTime(currentExportTime)} /{" "}
-                <span className="text-cyan-300 font-medium">
+                <span className="text-[#5AC8FA] font-medium">
                   {formatTime(exportedDuration)}
                 </span>{" "}
-                <span className="text-cyan-400/80 text-[10px]">
+                <span className="text-[#5AC8FA]/80 text-[10px]">
                   (+{totalFreezeSeconds.toFixed(1)}s)
                 </span>
               </>
@@ -667,8 +669,7 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
 
           {/* Progress bar (click or drag to scrub) */}
           <div
-            className="flex-1 min-w-[140px] h-2.5 rounded-full cursor-pointer relative flex items-center select-none touch-none"
-            style={{ background: "#1E222D" }}
+            className="group flex-1 min-w-[140px] h-2.5 rounded-full cursor-pointer relative flex items-center select-none touch-none bg-white/[0.08]"
             onPointerDown={handleProgressPointerDown}
             onPointerMove={handleProgressPointerMove}
             onPointerUp={handleProgressPointerUp}
@@ -678,11 +679,11 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
               className="absolute left-0 top-0 h-full rounded-full transition-none pointer-events-none"
               style={{
                 width: `${progressPercent}%`,
-                background: "linear-gradient(90deg, #3B5998, #4A6EC3)",
+                background: "linear-gradient(90deg, #0A84FF, #5AC8FA)",
               }}
             />
             <div
-              className="absolute w-3.5 h-3.5 rounded-full bg-white shadow pointer-events-none -translate-x-1/2"
+              className="absolute w-3.5 h-3.5 group-hover:scale-125 rounded-full bg-white shadow-[0_1px_6px_rgba(0,0,0,0.6)] pointer-events-none -translate-x-1/2 transition-transform duration-150"
               style={{ left: `${progressPercent}%` }}
             />
           </div>
@@ -697,7 +698,7 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
                 step={0.5}
                 value={timelineFreezeSec}
                 onChange={(e) => setTimelineFreezeSec(e.target.value)}
-                className="w-12 bg-[#0B0C10] border border-[#1E222D] rounded px-1.5 py-0.5 text-[11px] font-mono text-[#E8EAF0] outline-none focus:border-cyan-500"
+                className="w-12 bg-white/[0.05] border border-white/[0.1] rounded-lg px-1.5 py-1 text-[11px] mono text-[#F5F5F7] outline-none focus:border-[#0A84FF]"
                 title="Freeze duration (seconds)"
               />
               <button
@@ -705,7 +706,7 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
                   const dur = Math.max(0.2, Number(timelineFreezeSec) || 2);
                   onAddFreezeAtTime(displayTime, dur);
                 }}
-                className="px-2 py-1 rounded text-[11px] font-medium bg-cyan-950/60 hover:bg-cyan-800/70 text-cyan-300 border border-cyan-500/35 transition-colors whitespace-nowrap"
+                className="apple-btn px-2.5 py-1 rounded-full text-[11px] font-medium bg-[#5AC8FA]/15 hover:bg-[#5AC8FA]/25 text-[#5AC8FA] border border-[#5AC8FA]/30 whitespace-nowrap"
                 title={`Add Freeze+Zoom at ${formatTime(displayTime)}`}
               >
                 ⏸ +Freeze ({formatTime(displayTime)})
@@ -716,7 +717,7 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
           {/* Mute */}
           <button
             onClick={toggleMute}
-            className="text-[#8892A4] hover:text-[#E8EAF0] transition-colors"
+            className="apple-btn p-1.5 rounded-lg text-[#8E95A5] hover:text-white hover:bg-white/[0.06]"
             title={isMuted ? "Unmute" : "Mute"}
           >
             {isMuted ? <VolumeX size={14} /> : <Volume2 size={14} />}
@@ -725,7 +726,7 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
 
         {/* ── Volume mixer ── */}
         <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 pt-0.5">
-          <span className="text-[11px] text-[#8892A4] shrink-0 sm:w-24">Original Audio</span>
+          <span className="text-[11px] text-[#8E95A5] shrink-0 sm:w-24">Original Audio</span>
           <input
             type="range"
             min={0}
@@ -733,10 +734,9 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
             step={0.01}
             value={originalVolume}
             onChange={(e) => onOriginalVolumeChange(Number(e.target.value))}
-            className="flex-1 h-1 accent-[#3B5998] cursor-pointer"
-            style={{ accentColor: "#3B5998" }}
+            className="flex-1 h-1 accent-[#0A84FF] cursor-pointer"
           />
-          <span className="text-[11px] tabular-nums text-[#8892A4] w-9 text-right">
+          <span className="mono text-[11px] text-[#8E95A5] w-9 text-right">
             {Math.round(originalVolume * 100)}%
           </span>
         </div>

@@ -193,63 +193,55 @@ export default function WaveformTimeline({
 
   return (
     <div
-      className="w-full rounded-xl border relative"
+      className="apple-card w-full rounded-2xl relative overflow-hidden"
       style={{
-        background: "#12141A",
-        borderColor: "#1E222D",
-        minHeight: "120px",
+        minHeight: "126px",
       }}
     >
       {/* Toolbar */}
-      <div className="absolute top-2 right-2 z-10 flex items-center gap-1">
+      <div className="absolute top-2.5 right-2.5 z-10 flex items-center gap-0.5 p-0.5 rounded-full bg-white/[0.05] backdrop-blur-md border border-white/[0.09]">
         <button
           onClick={handleZoomIn}
           title="Zoom In"
-          className="p-1.5 rounded-md transition-colors hover:bg-white/10 text-[#8892A4] hover:text-[#E8EAF0]"
+          className="apple-btn p-1.5 rounded-full hover:bg-white/10 text-[#9BA3B4] hover:text-white"
         >
-          <ZoomIn size={14} />
+          <ZoomIn size={13} />
         </button>
         <button
           onClick={handleZoomOut}
           title="Zoom Out"
-          className="p-1.5 rounded-md transition-colors hover:bg-white/10 text-[#8892A4] hover:text-[#E8EAF0]"
+          className="apple-btn p-1.5 rounded-full hover:bg-white/10 text-[#9BA3B4] hover:text-white"
         >
-          <ZoomOut size={14} />
+          <ZoomOut size={13} />
         </button>
         <button
           onClick={handleFitToScreen}
           title="Fit to Screen"
-          className="p-1.5 rounded-md transition-colors hover:bg-white/10 text-[#8892A4] hover:text-[#E8EAF0]"
+          className="apple-btn p-1.5 rounded-full hover:bg-white/10 text-[#9BA3B4] hover:text-white"
         >
-          <Maximize2 size={14} />
+          <Maximize2 size={13} />
         </button>
       </div>
 
       {/* Waveform container */}
-      <div className="px-3 pt-8 pb-6">
+      <div className="px-3.5 pt-9 pb-6">
         <div ref={waveformRef} className="w-full" />
       </div>
 
       {/* Time labels */}
-      <div className="absolute bottom-1.5 left-3 right-3 flex justify-between pointer-events-none">
-        <span
-          className="text-[10px] text-[#8892A4]"
-          style={{ fontFamily: "JetBrains Mono, Fira Code, monospace" }}
-        >
+      <div className="absolute bottom-2 left-3.5 right-3.5 flex justify-between pointer-events-none">
+        <span className="mono text-[10px] text-[#8E95A5]">
           0:00.0
         </span>
-        <span
-          className="text-[10px] text-[#8892A4]"
-          style={{ fontFamily: "JetBrains Mono, Fira Code, monospace" }}
-        >
+        <span className="mono text-[10px] text-[#8E95A5]">
           {duration > 0 ? formatTime(duration) : "--:--.--"}
         </span>
       </div>
 
       {/* No-media overlay */}
       {!mediaURL && (
-        <div className="absolute inset-0 flex items-center justify-center rounded-xl">
-          <span className="text-sm text-[#8892A4]">
+        <div className="absolute inset-0 flex items-center justify-center rounded-2xl">
+          <span className="text-sm text-[#8E95A5]">
             Upload media to view waveform
           </span>
         </div>

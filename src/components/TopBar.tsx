@@ -32,7 +32,7 @@ const VOICES = [
 const STEPS_OPTIONS = [5, 7, 10, 12];
 
 const selectClass =
-  "bg-[#0B0C10] text-[#E8EAF0] border border-[#1E222D] rounded-md px-2 py-1 text-xs focus:outline-none focus:border-[#3B5998] cursor-pointer hover:border-[#3B5998] transition-colors";
+  "bg-white/[0.05] text-[#F5F5F7] border border-white/[0.09] rounded-lg px-2.5 py-1 text-xs focus:outline-none focus:border-[#0A84FF] cursor-pointer hover:bg-white/[0.08] hover:border-white/[0.16] transition-all";
 
 export default function TopBar({
   onMediaUpload,
@@ -98,7 +98,6 @@ export default function TopBar({
   const UploadPill = ({
     label,
     onClick,
-    accept,
   }: {
     label: string;
     onClick: () => void;
@@ -106,28 +105,29 @@ export default function TopBar({
   }) => (
     <button
       onClick={onClick}
-      className="flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium
-                 text-[#8892A4] border border-dashed border-[#1E222D]
-                 bg-[#0B0C10] hover:border-[#3B5998] hover:text-[#E8EAF0]
-                 transition-colors whitespace-nowrap"
+      className="apple-btn flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium
+                 text-[#B0B7C6] border border-white/[0.1]
+                 bg-white/[0.04] hover:bg-white/[0.09] hover:border-[#0A84FF]/60 hover:text-white
+                 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] whitespace-nowrap"
       title={`Upload ${label}`}
     >
-      <Upload size={12} />
+      <Upload size={12} className="text-[#0A84FF]" />
       {label}
     </button>
   );
 
   return (
     <header
-      className="sticky top-0 z-50 flex flex-wrap items-center justify-between gap-2 sm:gap-3 px-3 sm:px-4 py-2"
-      style={{ background: "#12141A", borderBottom: "1px solid #1E222D" }}
+      className="apple-glass sticky top-0 z-50 flex flex-wrap items-center justify-between gap-2 sm:gap-3 px-3 sm:px-5 py-2.5 border-b border-white/[0.08] shadow-[0_8px_32px_rgba(0,0,0,0.4)]"
     >
       {/* ── Left: logo + uploads ── */}
-      <div className="flex flex-wrap items-center gap-2 sm:gap-3 min-w-0">
+      <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 min-w-0">
         {/* Logo */}
-        <div className="flex items-center gap-1.5 mr-1">
-          <span className="text-lg leading-none">🎙</span>
-          <span className="font-bold text-sm text-[#E8EAF0] tracking-wide">DubStudio</span>
+        <div className="flex items-center gap-2 mr-1.5">
+          <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-[#0A84FF] to-[#5E5CE6] flex items-center justify-center shadow-[0_2px_12px_rgba(10,132,255,0.35)]">
+            <Mic2 size={14} className="text-white" />
+          </div>
+          <span className="font-semibold text-sm text-[#F5F5F7] tracking-tight">DubStudio</span>
         </div>
 
         {/* Hidden file inputs */}
@@ -188,10 +188,10 @@ export default function TopBar({
           </select>
           <button
             onClick={onOpenVoiceSamples}
-            className="flex items-center gap-1 px-2 py-1 rounded-md text-xs text-[#A8B2C4] bg-[#0B0C10] border border-[#1E222D] hover:border-[#3B5998] hover:text-[#E8EAF0] transition-colors whitespace-nowrap"
+            className="apple-btn flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-[#E5E7EB] bg-white/[0.05] border border-white/[0.09] hover:border-[#0A84FF]/60 hover:bg-white/[0.1] whitespace-nowrap"
             title="Listen to sample voices"
           >
-            <Volume2 size={12} className="text-[#4A6EC3]" />
+            <Volume2 size={12} className="text-[#0A84FF]" />
             Samples
           </button>
         </div>
@@ -229,9 +229,11 @@ export default function TopBar({
           <button
             onClick={() => setExportOpen((o) => !o)}
             disabled={!hasMedia || isExporting}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold
-                       bg-[#3B5998] text-white hover:bg-[#4a6cb5] disabled:opacity-40
-                       disabled:cursor-not-allowed transition-colors"
+            className="apple-btn flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold
+                       bg-gradient-to-b from-[#2E94FF] to-[#0A84FF] text-white
+                       shadow-[0_2px_12px_rgba(10,132,255,0.35),inset_0_1px_0_rgba(255,255,255,0.25)]
+                       hover:brightness-110 disabled:opacity-40
+                       disabled:cursor-not-allowed"
           >
             {isExporting ? (
               <span className="animate-pulse">Exporting…</span>
@@ -239,36 +241,35 @@ export default function TopBar({
               <>
                 <Download size={12} />
                 Export
-                <ChevronDown size={12} className={`transition-transform ${exportOpen ? "rotate-180" : ""}`} />
+                <ChevronDown size={12} className={`transition-transform duration-200 ${exportOpen ? "rotate-180" : ""}`} />
               </>
             )}
           </button>
 
           {exportOpen && (
             <div
-              className="absolute right-0 top-full mt-1 rounded-lg overflow-hidden shadow-xl z-50 min-w-[220px]"
-              style={{ background: "#12141A", border: "1px solid #1E222D" }}
+              className="animate-apple-slide apple-modal absolute right-0 top-full mt-2 rounded-xl overflow-hidden z-50 min-w-[230px] p-1"
             >
               <button
                 onClick={() => handleExport("wav")}
-                className="w-full text-left px-4 py-2.5 text-xs text-[#E8EAF0]
-                           hover:bg-[#1E222D] transition-colors flex items-center gap-2"
+                className="apple-btn w-full text-left px-3 py-2 rounded-lg text-xs text-[#F5F5F7]
+                           hover:bg-[#0A84FF]/20 flex items-center gap-2"
               >
-                <Download size={12} className="text-[#3B5998]" />
+                <Download size={12} className="text-[#0A84FF]" />
                 Download Synced Audio (.wav)
               </button>
-              <div style={{ borderTop: "1px solid #1E222D" }} />
+              <div className="my-1 border-t border-white/[0.08]" />
               <button
                 onClick={() => hasVideo && handleExport("mp4")}
                 disabled={!hasVideo}
-                className="w-full text-left px-4 py-2.5 text-xs text-[#E8EAF0]
-                           hover:bg-[#1E222D] transition-colors flex items-center gap-2
+                className="apple-btn w-full text-left px-3 py-2 rounded-lg text-xs text-[#F5F5F7]
+                           hover:bg-[#0A84FF]/20 flex items-center gap-2
                            disabled:opacity-40 disabled:cursor-not-allowed"
               >
-                <Download size={12} className="text-[#3B5998]" />
+                <Download size={12} className="text-[#0A84FF]" />
                 Download Dubbed Video (.mp4)
                 {!hasVideo && (
-                  <span className="ml-auto text-[10px] text-[#8892A4]">(video only)</span>
+                  <span className="ml-auto text-[10px] text-[#8E95A5]">(video only)</span>
                 )}
               </button>
             </div>

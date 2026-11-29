@@ -102,7 +102,7 @@ function DropdownMenu({
   return (
     <div
       ref={ref}
-      className="absolute right-0 top-full mt-1 z-50 min-w-[196px] bg-[#12141A] border border-[#1E222D] rounded-lg shadow-2xl shadow-black/50 overflow-hidden py-1"
+      className="animate-apple-slide apple-modal absolute right-0 top-full mt-1.5 z-50 min-w-[205px] rounded-xl overflow-hidden p-1"
       onClick={(e) => e.stopPropagation()}
     >
       <button className={item} onClick={() => { onRegenerate(); onClose(); }}>
@@ -229,10 +229,10 @@ const SegmentRow = React.memo(function SegmentRow({
   return (
     <div
       className={[
-        "segment-row relative w-full border-b border-[#1E222D] py-3 px-4 transition-colors",
+        "segment-row relative w-full border-b border-white/[0.06] py-3.5 px-4 transition-all duration-200",
         isActive
-          ? "bg-indigo-950/20 border-l-2 border-l-indigo-500"
-          : "border-l-2 border-l-transparent hover:bg-white/[0.015]",
+          ? "bg-[#0A84FF]/[0.08] border-l-[3px] border-l-[#0A84FF]"
+          : "border-l-[3px] border-l-transparent hover:bg-white/[0.025]",
         isGenerating ? "opacity-80" : "",
       ]
         .filter(Boolean)
@@ -437,7 +437,7 @@ const SegmentRow = React.memo(function SegmentRow({
               : playheadInSegment;
 
           return (
-            <div className="mt-2 ml-6 rounded-lg px-3 py-2 text-[11px] bg-cyan-950/20 border border-cyan-500/25 space-y-2">
+            <div className="animate-apple-slide mt-2.5 ml-2 sm:ml-6 rounded-xl px-3.5 py-2.5 text-[11px] bg-[#5AC8FA]/[0.07] border border-[#5AC8FA]/25 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-cyan-200 font-mono">
                   <span>Needed: {totalNeeded.toFixed(1)}s</span>
