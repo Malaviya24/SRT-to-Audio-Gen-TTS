@@ -56,7 +56,17 @@ export default class AppErrorBoundary extends React.Component<
               </button>
               <button
                 type="button"
-                onClick={() => window.location.reload()}
+                onClick={async () => {
+                  try {
+                    if (typeof window !== "undefined" && "caches" in window) {
+                      const keys = await window.caches.keys();
+                      await Promise.all(keys.map((k) => window.caches.delete(k)));
+                    }
+                  } catch {
+                    // Ignore cache cleanup failure
+                  }
+                  window.location.reload();
+                }}
                 className="inline-flex items-center justify-center rounded-xl bg-white/[0.08] hover:bg-white/[0.14] px-3 py-2 text-xs font-medium text-[#E8EAF0] transition"
               >
                 Reload App

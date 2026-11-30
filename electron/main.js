@@ -197,13 +197,16 @@ function serveFileStreaming(req, res, targetPath) {
 
     const totalSize = stat.size;
     const ext = path.extname(targetPath).toLowerCase();
+    const isModelOrVoice = targetPath.includes("models") || targetPath.includes("Supertonic");
     const baseHeaders = {
       "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
       "Accept-Ranges": "bytes",
       "Cross-Origin-Opener-Policy": "same-origin",
       "Cross-Origin-Embedder-Policy": "credentialless",
       "Cross-Origin-Resource-Policy": "same-origin",
-      "Cache-Control": "public, max-age=86400",
+      "Cache-Control": isModelOrVoice
+        ? "public, max-age=31536000, immutable"
+        : "no-cache, no-store, must-revalidate",
     };
 
     if (req.method === "HEAD") {
@@ -564,8 +567,24 @@ async function createWindow() {
   } else {
     const outDir = path.resolve(__dirname, "../out");
     const appUrl = await startStaticOutServer(outDir);
+    // Clear stale bundle cache on app launch to guarantee latest scripts are executed
+    try {
+      await win.webContents.session.clearCache();
+    } catch {
+      // Ignore cache clear error
+    }
     await win.loadURL(appUrl);
   }
+
+  // Allow F12 or Ctrl+Shift+I to toggle DevTools for diagnosis
+  win.webContents.on("before-input-event", (event, input) => {
+    if (
+      input.key === "F12" ||
+      (input.control && input.shift && input.key.toLowerCase() === "i")
+    ) {
+      win.webContents.toggleDevTools();
+    }
+  });
 
   // Open external links safely in system default browser
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -669,7 +688,7 @@ ipcMain.handle("extract-media-audio", async (_event, { inputPath, sampleRate = 2
       tempAudioTokens.delete(oldToken);
       try {
         if (fs.existsSync(entry.absPath)) fs.unlinkSync(entry.absPath);
-      } catch {}
+      } catch { }
     }
 
     const token = crypto.randomBytes(8).toString("hex");
@@ -724,7 +743,7 @@ ipcMain.handle("abort-native-export", async () => {
   if (activeExportChild) {
     try {
       activeExportChild.kill("SIGKILL");
-    } catch {}
+    } catch { }
     activeExportChild = null;
   }
   return true;
@@ -820,8 +839,8 @@ ipcMain.handle("export-native-mp4", async (_event, payload) => {
           ch.kind === "freeze"
             ? "Freeze+Zoom"
             : ch.kind === "speed"
-            ? `Speed-Up ${Number(ch.speedFactor || 1).toFixed(2)}x`
-            : "Segment";
+              ? `Speed-Up ${Number(ch.speedFactor || 1).toFixed(2)}x`
+              : "Segment";
         sendProgress(startPct, `Native GPU/CPU (${chosenEncoder}) · ${label} (${i + 1}/${chunkSpecs.length})...`);
 
         const buildArgs = (enc) => {
@@ -876,61 +895,61 @@ ipcMain.handle("export-native-mp4", async (_event, payload) => {
 
       const muxArgs = mixOriginal
         ? [
-            "-y",
-            "-hide_banner",
-            "-f",
-            "concat",
-            "-safe",
-            "0",
-            "-i",
-            concatListPath,
-            "-i",
-            dubbedWavPath,
-            "-i",
-            inputPath,
-            "-filter_complex",
-            `[2:a]volume=${Math.max(0, Math.min(1, originalVolume)).toFixed(2)}[orig];[orig][1:a]amix=inputs=2:duration=longest:normalize=0[aout]`,
-            "-map",
-            "0:v:0",
-            "-map",
-            "[aout]",
-            "-c:v",
-            "copy",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
-            "-shortest",
-            "-movflags",
-            "+faststart",
-            outputSavePath,
-          ]
+          "-y",
+          "-hide_banner",
+          "-f",
+          "concat",
+          "-safe",
+          "0",
+          "-i",
+          concatListPath,
+          "-i",
+          dubbedWavPath,
+          "-i",
+          inputPath,
+          "-filter_complex",
+          `[2:a]volume=${Math.max(0, Math.min(1, originalVolume)).toFixed(2)}[orig];[orig][1:a]amix=inputs=2:duration=longest:normalize=0[aout]`,
+          "-map",
+          "0:v:0",
+          "-map",
+          "[aout]",
+          "-c:v",
+          "copy",
+          "-c:a",
+          "aac",
+          "-b:a",
+          "192k",
+          "-shortest",
+          "-movflags",
+          "+faststart",
+          outputSavePath,
+        ]
         : [
-            "-y",
-            "-hide_banner",
-            "-f",
-            "concat",
-            "-safe",
-            "0",
-            "-i",
-            concatListPath,
-            "-i",
-            dubbedWavPath,
-            "-map",
-            "0:v:0",
-            "-map",
-            "1:a:0",
-            "-c:v",
-            "copy",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
-            "-shortest",
-            "-movflags",
-            "+faststart",
-            outputSavePath,
-          ];
+          "-y",
+          "-hide_banner",
+          "-f",
+          "concat",
+          "-safe",
+          "0",
+          "-i",
+          concatListPath,
+          "-i",
+          dubbedWavPath,
+          "-map",
+          "0:v:0",
+          "-map",
+          "1:a:0",
+          "-c:v",
+          "copy",
+          "-c:a",
+          "aac",
+          "-b:a",
+          "192k",
+          "-shortest",
+          "-movflags",
+          "+faststart",
+          outputSavePath,
+        ];
 
       await runProcessWithProgress(ffmpegPath, muxArgs, binDir);
     } else {
@@ -938,53 +957,53 @@ ipcMain.handle("export-native-mp4", async (_event, payload) => {
       const vol = Math.max(0, Math.min(1, originalVolume)).toFixed(2);
       const directArgs = mixOriginal
         ? [
-            "-y",
-            "-hide_banner",
-            ...threadArgs,
-            "-i",
-            inputPath,
-            "-i",
-            dubbedWavPath,
-            "-filter_complex",
-            `[0:a]volume=${vol}[orig];[orig][1:a]amix=inputs=2:duration=longest:normalize=0[aout]`,
-            "-map",
-            "0:v:0",
-            "-map",
-            "[aout]",
-            "-c:v",
-            "copy",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
-            "-shortest",
-            "-movflags",
-            "+faststart",
-            outputSavePath,
-          ]
+          "-y",
+          "-hide_banner",
+          ...threadArgs,
+          "-i",
+          inputPath,
+          "-i",
+          dubbedWavPath,
+          "-filter_complex",
+          `[0:a]volume=${vol}[orig];[orig][1:a]amix=inputs=2:duration=longest:normalize=0[aout]`,
+          "-map",
+          "0:v:0",
+          "-map",
+          "[aout]",
+          "-c:v",
+          "copy",
+          "-c:a",
+          "aac",
+          "-b:a",
+          "192k",
+          "-shortest",
+          "-movflags",
+          "+faststart",
+          outputSavePath,
+        ]
         : [
-            "-y",
-            "-hide_banner",
-            ...threadArgs,
-            "-i",
-            inputPath,
-            "-i",
-            dubbedWavPath,
-            "-map",
-            "0:v:0",
-            "-map",
-            "1:a:0",
-            "-c:v",
-            "copy",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
-            "-shortest",
-            "-movflags",
-            "+faststart",
-            outputSavePath,
-          ];
+          "-y",
+          "-hide_banner",
+          ...threadArgs,
+          "-i",
+          inputPath,
+          "-i",
+          dubbedWavPath,
+          "-map",
+          "0:v:0",
+          "-map",
+          "1:a:0",
+          "-c:v",
+          "copy",
+          "-c:a",
+          "aac",
+          "-b:a",
+          "192k",
+          "-shortest",
+          "-movflags",
+          "+faststart",
+          outputSavePath,
+        ];
 
       await runProcessWithProgress(ffmpegPath, directArgs, binDir, (line) => {
         const tSec = parseFfmpegTimeSec(line);
@@ -1000,7 +1019,7 @@ ipcMain.handle("export-native-mp4", async (_event, payload) => {
   } finally {
     try {
       fs.rmSync(workDir, { recursive: true, force: true });
-    } catch {}
+    } catch { }
   }
 });
 
@@ -1046,13 +1065,13 @@ app.on("will-quit", () => {
   if (activeExportChild) {
     try {
       activeExportChild.kill("SIGKILL");
-    } catch {}
+    } catch { }
     activeExportChild = null;
   }
   for (const [, entry] of tempAudioTokens.entries()) {
     try {
       if (fs.existsSync(entry.absPath)) fs.unlinkSync(entry.absPath);
-    } catch {}
+    } catch { }
   }
   tempAudioTokens.clear();
   if (localServer) {
