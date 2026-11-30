@@ -1,5 +1,5 @@
-# 🎙️ DubStudio — Professional AI Video & Audio Dubbing Studio
-### *100% Client-Side, Private, Offline-Capable AI Dubbing for Web & Windows PC*
+# 🎙️ DubStudio — 100% Offline AI Video & Audio Dubbing Studio
+### *100% Local, Private, Hardware-Accelerated AI Dubbing for Windows PC & Web*
 
 [![Next.js 15](https://img.shields.io/badge/Next.js-15.5-black?style=for-the-badge&logo=next.js)](https://nextjs.org/)
 [![React 19](https://img.shields.io/badge/React-19.3-blue?style=for-the-badge&logo=react)](https://react.dev/)
@@ -12,63 +12,60 @@
 
 ## 🌟 Overview
 
-**DubStudio** is an open-source, full-featured AI Dubbing Studio that synthesizes, synchronizes, edits, and muxes localized voice tracks and background audio directly onto video and audio files.
+**DubStudio** is an open-source, 100% local AI Dubbing Studio that synthesizes, synchronizes, edits, and muxes localized voice tracks and UVR background stems onto video and audio files directly on your PC.
 
-Unlike cloud-based dubbing services that upload your media to third-party servers and charge steep subscription fees, **DubStudio runs 100% locally on your device** using **Supertonic 3 ONNX** via WebGPU / WASM, **WaveSurfer.js**, custom DSP audio synchronization, and client-side **FFmpeg.wasm**.
-
-Whether you are a **content creator, YouTuber, educational translator, filmmaker, or software developer**, DubStudio gives you studio-grade localization with **zero server costs, zero subscriptions, zero API keys, and absolute privacy**.
+Unlike cloud-based dubbing services that upload your videos and charge recurring fees, **DubStudio Desktop runs completely offline** with **bundled Supertonic 3 ONNX weights**, **dual-GPU WebGPU / multi-core CPU inference**, isolated background audio DSP workers, and **native Windows `ffmpeg.exe` hardware export (`NVENC` / `QSV` / `AMF` / `x264`)**.
 
 ---
 
-## 💡 Why We Need This (The Problem DubStudio Solves)
+## 💡 Why DubStudio
 
 | Challenge in Traditional Dubbing | How DubStudio Solves It |
 |---|---|
-| **High Subscription Costs** (ElevenLabs, HeyGen, Rask cost \$20–\$150+/mo) | **100% Free & Open Source**: Unlimited dubbing with zero subscription or per-minute fees. |
-| **Privacy & Data Leaks** (Videos uploaded to cloud servers) | **100% Client-Side**: Your media, transcripts, and audio never leave your device. |
-| **Audio/Video Timing Mismatches** (Translated sentences are longer or shorter than original scenes) | **Smart Auto-Sync Engine**: Auto-fits TTS speaking speed, compresses short video scenes (WSOLA), or freezes+zooms overrun pauses cleanly. |
-| **Background Music Lost or Desynced** (Adding Freeze+Zoom or Speed-Up breaks raw BGM tracks) | **UVR Background Audio Sync Engine**: Auto-matches your UVR no-vocal stem via cross-correlation, WSOLA pitch-stretches it through speed-ups, sustains ambient beds during freezes, and auto-ducks under voice. |
-| **Desktop & Web Flexibility** | **Web + Native Windows PC**: Run directly in Chrome/Edge or install the native Electron Windows Desktop App (`.exe`). |
+| **High Subscription Costs** (Cloud dubbing costs \$20–\$150+/mo) | **100% Free & Open Source**: Unlimited offline dubbing with zero subscriptions or API keys. |
+| **Internet & Privacy Limits** | **100% Offline PC App**: Install once (~915 MB) with AI voice models & native FFmpeg bundled inside — works offline with zero downloads inside the app. |
+| **Dual-GPU & CPU Underutilization / UI Lag** | **Dedicated Worker Isolation & Hardware Controls**: Separate AI GPU/CPU worker, Audio DSP worker, and Native FFmpeg child process + automatic & manual dual-GPU power switching and CPU thread limits. |
+| **Large Video Crashes (OOM)** | **Disk-Streamed Extraction & Native Export**: Streams audio/waveform peaks and H.264/AAC MP4 exports directly from disk via native `ffmpeg.exe`, bypassing Chromium's 2 GB WASM memory ceiling. |
+| **Timing & Background Music Mismatches** | **Auto-Sync & UVR BGM Engine**: Auto-fits TTS speaking speed, compresses short video scenes (WSOLA pitch-preserved), freezes+zooms overrun pauses, and cross-correlation aligns UVR stems with auto-ducking. |
 
 ---
 
 ## ⚡ Key Features
 
-### 🧠 1. Neural Supertonic 3 ONNX TTS Engine
-- **Direct Hardware Acceleration**: Runs on your GPU via **WebGPU (`fp16`)** with multi-threaded **WASM (`fp32`)** CPU fallback.
-- **Persistent Offline Cache**: Stores model weights inside local `CacheStorage` for instant launches without re-downloading.
-- **Voice Samples & Fine Controls**: Audition all 10 expressive voices (`M1–M5`, `F1–F5`) and tweak speaking steps and speed per line.
+### 🧠 1. 100% Offline Neural Supertonic 3 ONNX TTS Engine
+- **Zero Internet Required on PC**: The Windows installer bundles `open-world-group/Supertonic-3-ONNX` (`FP16`, `FP32`, tokenizer/configs, and all 10 voices `M1–M5`, `F1–F5`) locally inside `resources/models/` (plus persistent overrides in `%APPDATA%\DubStudio\models`).
+- **Automatic Power-Compared Dual-GPU + Manual Selection**: Probes integrated (e.g., Intel UHD) and discrete/external (e.g., NVIDIA RTX/GTX) WebGPU adapters by capability (`shader-f16`, buffer limits, workgroup parallelism) — runs on your strongest GPU automatically or lets you manually switch between **Auto**, **External GPU**, **Integrated GPU**, and **CPU Multi-Thread** with automatic WebGPU-to-CPU crash recovery.
+- **Voice Samples & Per-Line Control**: Audition all 10 voices (`M1–M5`, `F1–F5`) and customize speaking speed and inference steps per line.
 
-### 🎵 2. UVR Background Audio (Music & SFX) Timeline Sync
-- **Automatic Acoustic Matching**: Upload your externally UVR-separated no-vocal stem via **`BG Audio (UVR)`**; DubStudio aligns it cleanly to your media via normalized cross-correlation + `5 ms` fine offset nudging.
-- **WSOLA Time-Stretch + Ambient Freeze Bridge**: Keeps music at original pitch during video Speed-Ups and seamlessly crossfades ambient room/music beds through Freeze+Zoom holds.
-- **Dual-Stem Subtraction & Auto-Ducking**: Isolates speech clarity over loud soundtracks and automatically ducks background music under spoken TTS or pre-dubbed dialogue.
+### 🖥️ 2. PC Hardware & Spec Control Center
+- **CPU Thread Allocation**: Configure thread counts (`Auto / 2..All Cores`) shared cleanly between ONNX CPU workers and native `ffmpeg.exe`.
+- **Native Hardware Video Encoders**: Detects working PC video encoders (`NVIDIA NVENC h264_nvenc`, `Intel QSV h264_qsv`, `AMD AMF h264_amf`, or `CPU libx264`) and lets you pick your encoder and speed profile (`Fast`, `Balanced`, `Quality`).
+- **Crash Resilience**: Electron process recovery (`render-process-gone` / `child-process-gone` logging), React `AppErrorBoundary`, and cancelable exports.
 
-### ⏱️ 3. Smart Auto-Sync & Cross-Segment Script Editor
-- **Auto TTS Fit & Frame-Locked Muxing**: Automatically tightens overrun lines or splits freezes on detected vocal pauses with zero frame drift.
-- **Live Script Rebalancing**: Modify Hindi/translated lines inline (`Script Modified` + `↻ Regenerate Line`), push/pull sentences across adjacent segments (`↓ Push Last → Next` / `↑ Pull Next First ←`), and export `edited_hindi_dubbing.srt`.
+### 🎵 3. UVR Background Audio (Music & SFX) Timeline Sync
+- **Automatic Acoustic Matching**: Upload your externally UVR-separated no-vocal stem via **`BG Audio (UVR)`**; aligns cleanly via normalized cross-correlation + `5 ms` fine offset nudging.
+- **WSOLA Time-Stretch + Ambient Freeze Bridge**: Keeps music at original pitch during Speed-Ups, smoothly loops ambient beds across Freeze+Zoom holds, subtracts loud BGM during speech detection, and auto-ducks under spoken TTS or pre-dubbed dialogue.
 
-### 📦 4. High-Fidelity Multi-Format Export
-- **Synced Audio (`.wav`)**: Native sample rate (`44.1 / 48 kHz`) mix combining voice + timeline-synced UVR background with soft peak limiting.
-- **Rendered Video (`.mp4`)**: Chunked OOM-safe `FFmpeg.wasm` video muxing with freeze-zoom and speed-up filters.
+### ⏱️ 4. Smart Auto-Sync & Cross-Segment Script Editor
+- **Frame-Locked Sync**: Automatically fits overrunning lines or distributes freezes cleanly on detected vocal pauses with zero frame drift (`30 fps` exact chunk lock).
+- **Live Script Rebalancing**: Modify Hindi/translated lines inline, push/pull sentences across adjacent segments, adjust per-segment video speed (`0.50x–3.50x`), and export edited subtitles.
+
+### 📦 5. Multi-Format Export (`.wav`, `.mp4`, `.srt`)
+- **Synced Audio (`.wav`)**: Pure `Float32Array` stereo WAV mix rendered in a background Audio DSP Web Worker (`44.1 / 48 kHz`) with soft peak limiting.
+- **Native Desktop Video (`.mp4`)**: Streams video directly from disk via bundled `ffmpeg.exe` using GPU hardware encoding (`NVENC`/`QSV`/`AMF`) or multi-core `libx264` (`FFmpeg.wasm` retained only for browser fallback).
 - **Edited Script (`.srt`)**: Export your tuned localized subtitles cleanly.
 
 ---
 
 ## 🚀 Platforms & Download
 
-DubStudio runs on Web and Windows PC Desktop:
+### 💻 1. Windows PC Desktop App (Recommended — 100% Offline)
+- **Download Link**: [DubStudio Windows PC (Latest Release)](https://github.com/Malaviya24/SRT-to-Audio-Gen-TTS-/releases/tag/latest-windows)
+  - **`DubStudio.Setup.0.1.0.exe` (Recommended)**: Full Windows installer (~915 MB) with AI voice weights + native FFmpeg pre-bundled offline and fast `<1s` launch.
+  - **`DubStudio.0.1.0.exe` (Portable)**: Standalone executable (~915 MB, unpacks to temp on startup).
 
-### 🌐 1. Web Application (Browser)
-Access the live web studio on any WebGPU-capable browser (Chrome, Edge, Brave, Opera):
-- **Live URL**: [https://ai-dubbing-six.vercel.app/](https://ai-dubbing-six.vercel.app/)
-
-### 💻 2. Windows PC Desktop Application (.exe)
-Native Windows desktop application built with Electron:
-- **Download Link**: [DubStudio Windows App (Latest Release)](https://github.com/Malaviya24/SRT-to-Audio-Gen-TTS-/releases/tag/latest-windows)
-  - **`DubStudio.Setup.*.exe`**: Full Windows Installer with Desktop and Start Menu shortcuts.
-  - **`DubStudio.*.exe (Portable)`**: Standalone portable executable — runs directly without installation.
-- **Features**: Native Windows "Save As..." dialogs, local loopback COOP/COEP WebGPU & FFmpeg.wasm support, offline AI dubbing studio.
+### 🌐 2. Web Application (Browser)
+- **Live URL**: [https://ai-dubbing-six.vercel.app/](https://ai-dubbing-six.vercel.app/) *(caches model in browser `CacheStorage` and uses WebGPU/WASM).*
 
 ---
 
@@ -76,22 +73,22 @@ Native Windows desktop application built with Electron:
 
 ```mermaid
 flowchart LR
-    A[Upload Video / Audio] --> B[Upload Translated .srt + Optional UVR BG]
-    B --> C[Download Supertonic 3]
+    A[Launch DubStudio Offline] --> B[Upload Video / Audio + Translated .srt]
+    B --> C[Optional: Add UVR BG Stem & Pick GPU/CPU Specs]
     C --> D[Generate & Auto-Sync TTS]
     D --> E[Live Preview, Rebalance Script & Tune Mix]
-    E --> F[Export .WAV / .MP4 / .SRT]
+    E --> F[Export Native .MP4 / .WAV / .SRT]
 ```
 
-1. **Upload Media**: Load your `.mp4`, `.mkv`, `.mov`, `.webm`, or audio file via **Media**.
-2. **Optional UVR Stem**: Click **`BG Audio (UVR)`** to load your vocal-free music & SFX track (works either with translated `.srt` dubbing OR directly on already-dubbed videos).
-3. **Import Subtitles & Generate Voice**: Upload **Translated `.srt`**, download **Supertonic 3**, and click **Generate All TTS →**.
-4. **Auto-Sync & Edit Script**: Use Auto-Sync (Overrun Freeze+Zoom / Short Speed-Up), rebalance lines between segments, or manually set per-segment video speeds.
-5. **Export**: Choose **Export → Download Synced Audio (.wav)**, **Download Dubbed Video (.mp4)**, or **Export Edited Script (.srt)**.
+1. **Launch Studio**: On Windows PC, Supertonic 3 loads automatically from disk in ~1 second with zero internet needed.
+2. **Upload Media**: Load your `.mp4`, `.mkv`, `.mov`, `.webm`, or audio track via **Media** (Electron extracts compact waveform peaks directly from disk).
+3. **Optional UVR Stem & Hardware Tuning**: Load **`BG Audio (UVR)`** if needed, and optionally customize your GPU, CPU threads, or NVENC/QSV/AMF encoder in the top-bar **GPU / Compute** menu.
+4. **Generate & Auto-Sync**: Upload **Translated `.srt`**, click **Generate All TTS →**, and fine-tune Freeze+Zoom, Speed-Up, or Hindi script text.
+5. **Export**: Click **Export** to save `.mp4`, `.wav`, or `.srt` natively to disk.
 
 ---
 
-## 💻 Local Development Setup
+## 💻 Local Development & Building Windows Installer
 
 ### Prerequisites
 - [Node.js](https://nodejs.org/) v20+ or v22+
@@ -103,41 +100,35 @@ git clone https://github.com/Malaviya24/SRT-to-Audio-Gen-TTS-.git
 cd SRT-to-Audio-Gen-TTS-
 npm install --legacy-peer-deps
 ```
-*(The `postinstall` script automatically sets up `@ffmpeg/core` binaries inside `public/ffmpeg/`).*
 
-### 2. Run Web Development Server
+### 2. Run Development Server (Web)
 ```bash
 npm run dev
 ```
-Open [http://localhost:3000](http://localhost:3000) in Chrome or Edge.
 
-### 3. Build for Production (Web)
-```bash
-npm run build
-npm run start
-```
-
-### 4. Build for Windows PC (.exe)
+### 3. Build 100% Offline Windows PC Installer (`.exe`)
 ```bash
 npm run build:windows
-# Output: dist-electron/DubStudio Setup *.exe and portable .exe
+# Downloads/caches Windows FFmpeg + Supertonic-3-ONNX into native-bin/ and bundled-models/,
+# builds static Next.js export (ELECTRON_BUILD=1), and packages NSIS + Portable binaries into dist-electron/.
 ```
+*(Set `SKIP_OFFLINE_STAGE=1` to skip asset downloads during local UI-only packaging tests.)*
 
 ---
 
 ## 🏗️ Technical Architecture
 
-- **Frontend & App Framework**: [Next.js 15](https://nextjs.org/) (App Router), [React 19](https://react.dev/), [TypeScript](https://www.typescriptlang.org/), [Tailwind CSS v4](https://tailwindcss.com/)
-- **AI Neural Voice Synthesis**: [`@huggingface/transformers`](https://huggingface.co/docs/transformers.js) + [`onnxruntime-web`](https://onnxruntime.ai/) (`open-world-group/Supertonic-3-ONNX`)
-- **Audio Analysis & DSP Engine**: Web Audio API (`OfflineAudioContext`), WSOLA pitch-preserving stretch, normalized cross-correlation UVR aligner, [WaveSurfer.js](https://wavesurfer.xyz/) v8
-- **Video Manipulation**: [`@ffmpeg/ffmpeg`](https://ffmpegwasm.netlify.app/) v0.12 + `@ffmpeg/core` (Client-side WebAssembly)
-- **Desktop Container**: [Electron](https://www.electronjs.org/) v33 + `electron-builder`
+- **Frontend**: [Next.js 15](https://nextjs.org/) Static Export, [React 19](https://react.dev/), [TypeScript](https://www.typescriptlang.org/), [Tailwind CSS v4](https://tailwindcss.com/)
+- **Offline AI TTS**: [`@huggingface/transformers`](https://huggingface.co/docs/transformers.js) + `onnxruntime-web` (`WebGPU FP16/FP32` + multi-threaded `WASM` in `src/workers/tts.worker.ts`)
+- **Off-Thread Audio DSP**: Pure `Float32Array` WSOLA time-stretching, normalized UVR cross-correlation, dual-stem VAD, and stereo WAV encoder in `src/workers/audioDsp.worker.ts` + [WaveSurfer.js](https://wavesurfer.xyz/) v8 (`MediaElement` peaks mode on PC)
+- **Native Desktop Engine**: [Electron](https://www.electronjs.org/) v33 (`electron/main.js`, Range-capable static/model server, `webUtils.getPathForFile`, bundled `ffmpeg.exe` / `ffprobe.exe` supporting `h264_nvenc`, `h264_qsv`, `h264_amf`, `libx264`)
+- **Browser Fallback Muxing**: [`@ffmpeg/ffmpeg`](https://ffmpegwasm.netlify.app/) v0.12 (Web builds only)
 
 ---
 
 ## 🔍 SEO & Discovery Keywords
 
-`ai video dubbing` · `open source video dubbing studio` · `supertonic 3 onnx tts` · `free ai dubbing` · `client side ai dubbing` · `offline ai voice generator` · `srt to audio converter` · `uvr background music sync` · `video speed up subtitle sync` · `freeze zoom video sync` · `ffmpeg wasm video muxer` · `nextjs 15 dubbing studio` · `windows ai dubbing software` · `webgpu neural tts` · `elevenlabs open source alternative`
+`ai video dubbing` · `offline windows ai dubbing software` · `open source video dubbing studio` · `supertonic 3 onnx tts` · `free offline ai voice generator` · `nvenc video dubbing export` · `dual gpu webgpu tts` · `srt to audio converter` · `uvr background music sync` · `freeze zoom video sync` · `electron video dubbing app` · `elevenlabs open source alternative`
 
 ---
 
@@ -149,5 +140,5 @@ This project is licensed under the **MIT License**. You are free to use, modify,
 
 <p align="center">
   <b>Built with ❤️ by <a href="https://github.com/Malaviya24">Dhruv Malaviya</a></b><br>
-  <i>Empowering creators worldwide with private, free, and accessible AI media localization.</i>
+  <i>Empowering creators worldwide with private, offline, hardware-accelerated AI media localization.</i>
 </p>
