@@ -105,15 +105,12 @@ async function stageNativeFfmpeg() {
   const extractDir = path.join(tempRoot, "extracted");
   fs.mkdirSync(extractDir, { recursive: true });
   if (process.platform === "win32") {
-    execFileSync(
-      "powershell",
-      [
-        "-NoProfile",
-        "-Command",
-        `Expand-Archive -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${extractDir.replace(/'/g, "''")}' -Force`,
-      ],
-      { stdio: "inherit" }
-    );
+    try {
+      execFileSync("tar", ["-xf", zipPath, "-C", extractDir], { stdio: "inherit" });
+    } catch {
+      const psScript = `Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('${zipPath.replace(/'/g, "''")}', '${extractDir.replace(/'/g, "''")}')`;
+      execFileSync("powershell", ["-NoProfile", "-Command", psScript], { stdio: "inherit" });
+    }
   } else {
     execFileSync("unzip", ["-o", zipPath, "-d", extractDir], { stdio: "inherit" });
   }
