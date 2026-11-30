@@ -65,11 +65,21 @@ function startStaticOutServer(outDir) {
       }
     });
 
-    server.on("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const addr = server.address();
-      resolve(`http://127.0.0.1:${addr.port}`);
-    });
+    const listenOnPort = (port) => {
+      server.once("error", (err) => {
+        if (err && err.code === "EADDRINUSE" && port !== 0) {
+          listenOnPort(0);
+        } else {
+          reject(err);
+        }
+      });
+      server.listen(port, "127.0.0.1", () => {
+        const addr = server.address();
+        resolve(`http://127.0.0.1:${addr.port}`);
+      });
+    };
+
+    listenOnPort(47832);
     localServer = server;
   });
 }

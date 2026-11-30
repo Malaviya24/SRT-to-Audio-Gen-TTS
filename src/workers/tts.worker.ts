@@ -159,16 +159,27 @@ function float32ToWavArrayBuffer(
   return buffer;
 }
 
-async function detectWebGPU(): Promise<boolean> {
+interface WebGPUCapabilities {
+  available: boolean;
+  supportsFp16: boolean;
+}
+
+async function detectWebGPUCapabilities(): Promise<WebGPUCapabilities> {
   try {
     const nav = self.navigator as Navigator & {
-      gpu?: { requestAdapter(): Promise<unknown | null> };
+      gpu?: {
+        requestAdapter(): Promise<{
+          features?: { has(feature: string): boolean };
+        } | null>;
+      };
     };
-    if (!nav?.gpu) return false;
+    if (!nav?.gpu) return { available: false, supportsFp16: false };
     const adapter = await nav.gpu.requestAdapter();
-    return adapter !== null;
+    if (!adapter) return { available: false, supportsFp16: false };
+    const supportsFp16 = Boolean(adapter.features?.has?.("shader-f16"));
+    return { available: true, supportsFp16 };
   } catch {
-    return false;
+    return { available: false, supportsFp16: false };
   }
 }
 
@@ -184,108 +195,127 @@ async function handleInit() {
     env.allowLocalModels = false;
     env.useBrowserCache = true;
 
-    const hasWebGPU = await detectWebGPU();
-    const device = hasWebGPU ? "webgpu" : "wasm";
-    const dtype = hasWebGPU ? "fp16" : "fp32";
-
-    if (!hasWebGPU && typeof SharedArrayBuffer === "undefined") {
-      const onnxBackend = (env.backends as unknown as { onnx?: { wasm?: { numThreads?: number } } })?.onnx;
-      if (onnxBackend?.wasm) {
-        onnxBackend.wasm.numThreads = 1;
-      }
+    const gpu = await detectWebGPUCapabilities();
+    const candidates: Array<{ device: "webgpu" | "wasm"; dtype: "fp16" | "fp32" }> = [];
+    if (gpu.available && gpu.supportsFp16) {
+      candidates.push({ device: "webgpu", dtype: "fp16" });
     }
+    if (gpu.available) {
+      candidates.push({ device: "webgpu", dtype: "fp32" });
+    }
+    candidates.push({ device: "wasm", dtype: "fp32" });
 
-    self.postMessage({
-      type: "DOWNLOAD_PROGRESS",
-      payload: {
-        progress: 0,
-        downloadedBytes: 0,
-        totalBytes: 0,
-        remainingBytes: 0,
-        speedBytesPerSec: 0,
-        currentFile: "Preparing Supertonic 3...",
-        message: `Initializing Supertonic 3 (${device.toUpperCase()} · ${dtype})...`,
-      },
-    });
+    let lastErr: unknown = null;
+    for (let idx = 0; idx < candidates.length; idx++) {
+      const { device, dtype } = candidates[idx];
 
-    const fileStats = new Map<string, { loaded: number; total: number }>();
-    let lastTickTime = performance.now();
-    let lastTickBytes = 0;
-    let smoothedSpeed = 0;
-
-    const progressCallback = (info: ProgressInfo) => {
-      const file = info.file ?? "model";
-      if (typeof info.loaded === "number" || typeof info.total === "number") {
-        const prev = fileStats.get(file) ?? { loaded: 0, total: 0 };
-        fileStats.set(file, {
-          loaded: info.loaded ?? prev.loaded,
-          total: info.total ?? prev.total,
-        });
-      }
-
-      if (info.status === "done") {
-        const prev = fileStats.get(file);
-        if (prev && prev.total > 0) {
-          fileStats.set(file, { loaded: prev.total, total: prev.total });
+      if (device === "wasm" && typeof SharedArrayBuffer === "undefined") {
+        const onnxBackend = (env.backends as unknown as { onnx?: { wasm?: { numThreads?: number } } })?.onnx;
+        if (onnxBackend?.wasm) {
+          onnxBackend.wasm.numThreads = 1;
         }
       }
-
-      let downloadedBytes = 0;
-      let totalBytes = 0;
-      for (const stat of fileStats.values()) {
-        downloadedBytes += stat.loaded;
-        totalBytes += stat.total;
-      }
-
-      const now = performance.now();
-      const dtSec = (now - lastTickTime) / 1000;
-      if (dtSec >= 0.25) {
-        const deltaBytes = Math.max(0, downloadedBytes - lastTickBytes);
-        const instantSpeed = deltaBytes / dtSec;
-        smoothedSpeed =
-          smoothedSpeed > 0
-            ? smoothedSpeed * 0.65 + instantSpeed * 0.35
-            : instantSpeed;
-        lastTickTime = now;
-        lastTickBytes = downloadedBytes;
-      }
-
-      const remainingBytes = Math.max(0, totalBytes - downloadedBytes);
-      const progress =
-        totalBytes > 0
-          ? Math.min(100, Math.round((downloadedBytes / totalBytes) * 100))
-          : Math.round(info.progress ?? 0);
 
       self.postMessage({
         type: "DOWNLOAD_PROGRESS",
         payload: {
-          progress,
-          downloadedBytes,
-          totalBytes,
-          remainingBytes,
-          speedBytesPerSec: smoothedSpeed,
-          currentFile: file,
-          message: `Downloading ${file} (${progress}%)...`,
+          progress: 0,
+          downloadedBytes: 0,
+          totalBytes: 0,
+          remainingBytes: 0,
+          speedBytesPerSec: 0,
+          currentFile: "Preparing Supertonic 3...",
+          message: `Initializing Supertonic 3 (${device.toUpperCase()} · ${dtype})...`,
         },
       });
-    };
 
-    const pipe = await (pipeline as unknown as (
-      task: string,
-      model: string,
-      opts: Record<string, unknown>
-    ) => Promise<TtsPipeline>)("text-to-speech", MODEL_ID, {
-      dtype,
-      device,
-      progress_callback: progressCallback,
-    });
+      const fileStats = new Map<string, { loaded: number; total: number }>();
+      let lastTickTime = performance.now();
+      let lastTickBytes = 0;
+      let smoothedSpeed = 0;
 
-    ttsPipeline = pipe;
-    isInitializing = false;
-    self.postMessage({
-      type: "INIT_DONE",
-      payload: { device, dtype },
-    });
+      const progressCallback = (info: ProgressInfo) => {
+        const file = info.file ?? "model";
+        if (typeof info.loaded === "number" || typeof info.total === "number") {
+          const prev = fileStats.get(file) ?? { loaded: 0, total: 0 };
+          fileStats.set(file, {
+            loaded: info.loaded ?? prev.loaded,
+            total: info.total ?? prev.total,
+          });
+        }
+
+        if (info.status === "done") {
+          const prev = fileStats.get(file);
+          if (prev && prev.total > 0) {
+            fileStats.set(file, { loaded: prev.total, total: prev.total });
+          }
+        }
+
+        let downloadedBytes = 0;
+        let totalBytes = 0;
+        for (const stat of fileStats.values()) {
+          downloadedBytes += stat.loaded;
+          totalBytes += stat.total;
+        }
+
+        const now = performance.now();
+        const dtSec = (now - lastTickTime) / 1000;
+        if (dtSec >= 0.25) {
+          const deltaBytes = Math.max(0, downloadedBytes - lastTickBytes);
+          const instantSpeed = deltaBytes / dtSec;
+          smoothedSpeed =
+            smoothedSpeed > 0
+              ? smoothedSpeed * 0.65 + instantSpeed * 0.35
+              : instantSpeed;
+          lastTickTime = now;
+          lastTickBytes = downloadedBytes;
+        }
+
+        const remainingBytes = Math.max(0, totalBytes - downloadedBytes);
+        const progress =
+          totalBytes > 0
+            ? Math.min(100, Math.round((downloadedBytes / totalBytes) * 100))
+            : Math.round(info.progress ?? 0);
+
+        self.postMessage({
+          type: "DOWNLOAD_PROGRESS",
+          payload: {
+            progress,
+            downloadedBytes,
+            totalBytes,
+            remainingBytes,
+            speedBytesPerSec: smoothedSpeed,
+            currentFile: file,
+            message: `Downloading ${file} (${progress}%)...`,
+          },
+        });
+      };
+
+      try {
+        const pipe = await (pipeline as unknown as (
+          task: string,
+          model: string,
+          opts: Record<string, unknown>
+        ) => Promise<TtsPipeline>)("text-to-speech", MODEL_ID, {
+          dtype,
+          device,
+          progress_callback: progressCallback,
+        });
+
+        ttsPipeline = pipe;
+        isInitializing = false;
+        self.postMessage({
+          type: "INIT_DONE",
+          payload: { device, dtype },
+        });
+        return;
+      } catch (err) {
+        lastErr = err;
+        console.warn(`[TTS] Init failed for ${device}/${dtype}, trying fallback:`, err);
+      }
+    }
+
+    throw lastErr ?? new Error("Failed to initialize Supertonic 3 TTS backend");
   } catch (err: unknown) {
     isInitializing = false;
     const message = err instanceof Error ? err.message : String(err);
