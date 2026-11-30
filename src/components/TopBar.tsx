@@ -1,7 +1,12 @@
 "use client";
 import React, { useRef, useState } from "react";
-import { Upload, Download, ChevronDown, Mic2, Volume2, Zap, Music2, X, FileText } from "lucide-react";
-import { GlobalSettings, ExportFormat } from "@/types/dubbing";
+import { Upload, Download, ChevronDown, Mic2, Volume2, Zap, Music2, X, FileText, Cpu, RotateCw } from "lucide-react";
+import {
+  GlobalSettings,
+  ExportFormat,
+  GpuComputeMode,
+  SystemHardwareProfile,
+} from "@/types/dubbing";
 
 interface TopBarProps {
   onMediaUpload: (file: File) => void;
@@ -18,6 +23,11 @@ interface TopBarProps {
   hasVideo: boolean;
   hasSegments?: boolean;
   isExporting: boolean;
+  hardwareProfile?: SystemHardwareProfile | null;
+  activeTtsBackend?: string;
+  isSwitchingGpu?: boolean;
+  onGpuModeChange?: (mode: GpuComputeMode) => void;
+  onRelaunchForGpu?: () => void;
 }
 
 const LANGUAGES = [
@@ -53,6 +63,11 @@ export default function TopBar({
   hasVideo,
   hasSegments = false,
   isExporting,
+  hardwareProfile,
+  activeTtsBackend,
+  isSwitchingGpu = false,
+  onGpuModeChange,
+  onRelaunchForGpu,
 }: TopBarProps) {
   const mediaInputRef = useRef<HTMLInputElement>(null);
   const translatedSRTInputRef = useRef<HTMLInputElement>(null);
@@ -60,6 +75,8 @@ export default function TopBar({
   const bgAudioInputRef = useRef<HTMLInputElement>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const exportDropdownRef = useRef<HTMLDivElement>(null);
+  const [gpuOpen, setGpuOpen] = useState(false);
+  const gpuDropdownRef = useRef<HTMLDivElement>(null);
 
   /* ── File handlers ── */
   const handleMediaChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -92,17 +109,20 @@ export default function TopBar({
     e.target.value = "";
   };
 
-  /* ── Export dropdown close on outside click ── */
+  /* ── Export & GPU dropdown close on outside click ── */
   React.useEffect(() => {
-    if (!exportOpen) return;
+    if (!exportOpen && !gpuOpen) return;
     const handler = (e: MouseEvent) => {
-      if (exportDropdownRef.current && !exportDropdownRef.current.contains(e.target as Node)) {
+      if (exportOpen && exportDropdownRef.current && !exportDropdownRef.current.contains(e.target as Node)) {
         setExportOpen(false);
+      }
+      if (gpuOpen && gpuDropdownRef.current && !gpuDropdownRef.current.contains(e.target as Node)) {
+        setGpuOpen(false);
       }
     };
     document.addEventListener("mousedown", handler);
     return () => document.removeEventListener("mousedown", handler);
-  }, [exportOpen]);
+  }, [exportOpen, gpuOpen]);
 
   const handleExport = (format: ExportFormat) => {
     setExportOpen(false);
@@ -311,6 +331,172 @@ export default function TopBar({
           />
           <span>Auto-Sync: {settings.autoSyncEnabled !== false ? "ON" : "OFF"}</span>
         </button>
+
+        {/* GPU / CPU Performance Engine Switcher */}
+        {onGpuModeChange && (
+          <div className="relative" ref={gpuDropdownRef}>
+            {(() => {
+              const curMode: GpuComputeMode = settings.gpuMode ?? "auto";
+              const modeShort =
+                curMode === "auto"
+                  ? "Auto"
+                  : curMode === "high-performance"
+                  ? "External GPU"
+                  : curMode === "low-power"
+                  ? "Integrated GPU"
+                  : "CPU";
+              return (
+                <button
+                  type="button"
+                  onClick={() => setGpuOpen((o) => !o)}
+                  className={`apple-btn flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-medium border transition-all whitespace-nowrap ${
+                    curMode === "cpu"
+                      ? "bg-amber-950/50 text-amber-200 border-amber-500/40"
+                      : "bg-[#5E5CE6]/15 text-[#C4B5FD] border-[#5E5CE6]/45 hover:bg-[#5E5CE6]/25 hover:text-white"
+                  }`}
+                  title={`Compute Engine: ${activeTtsBackend || hardwareProfile?.activeBackendLabel || modeShort}`}
+                >
+                  <Cpu size={12} className={isSwitchingGpu ? "animate-spin text-[#5AC8FA]" : "text-[#818CF8]"} />
+                  <span>{isSwitchingGpu ? "Switching GPU..." : `GPU: ${modeShort}`}</span>
+                  <ChevronDown size={11} className={`transition-transform duration-150 ${gpuOpen ? "rotate-180" : ""}`} />
+                </button>
+              );
+            })()}
+
+            {gpuOpen && (
+              <div className="animate-apple-slide apple-modal absolute right-0 top-full mt-2 rounded-2xl z-50 w-[320px] p-3 space-y-2.5 text-xs">
+                <div className="flex items-center justify-between border-b border-white/[0.08] pb-2">
+                  <div>
+                    <div className="font-semibold text-[#F5F5F7] flex items-center gap-1.5">
+                      <Cpu size={13} className="text-[#818CF8]" />
+                      Compute &amp; Multi-GPU Engine
+                    </div>
+                    <div className="text-[10px] text-[#8E95A5]">
+                      {hardwareProfile?.cpuCores ?? "Multi"} CPU Threads · Isolated Audio DSP + FFmpeg Workers
+                    </div>
+                  </div>
+                </div>
+
+                {/* Active Runtime Summary */}
+                <div className="rounded-xl bg-white/[0.04] border border-white/[0.07] px-2.5 py-2 space-y-1 text-[11px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#8E95A5]">TTS Neural Model:</span>
+                    <span className="text-emerald-300 font-medium truncate max-w-[175px]" title={activeTtsBackend || hardwareProfile?.activeBackendLabel}>
+                      {activeTtsBackend || hardwareProfile?.activeBackendLabel || "Initializing..."}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#8E95A5]">UVR Sync &amp; WAV Mix:</span>
+                    <span className="text-[#5AC8FA]">Background Audio Worker</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#8E95A5]">Video Render:</span>
+                    <span className="text-[#C4B5FD]">FFmpeg Worker</span>
+                  </div>
+                </div>
+
+                {/* Detected GPU Power Comparison */}
+                {hardwareProfile && (hardwareProfile.gpus.length > 0 || hardwareProfile.electronGpuDevices.length > 0) && (
+                  <div className="space-y-1">
+                    <div className="text-[10px] font-medium uppercase tracking-wider text-[#8E95A5]">
+                      Detected GPUs (Power Comparison)
+                    </div>
+                    <div className="space-y-1 max-h-32 overflow-y-auto">
+                      {hardwareProfile.gpus.map((g, idx) => (
+                        <div
+                          key={`${g.preference}-${idx}`}
+                          className={`rounded-lg px-2.5 py-1.5 border text-[11px] flex items-center justify-between gap-2 ${
+                            hardwareProfile.recommendedMode === g.preference
+                              ? "bg-emerald-950/35 border-emerald-500/40"
+                              : "bg-white/[0.03] border-white/[0.06]"
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[#F5F5F7] font-medium truncate">{g.name}</div>
+                            <div className="text-[10px] text-[#8E95A5]">
+                              {g.preference === "high-performance" ? "External / High-Perf" : "Integrated"} ·{" "}
+                              {g.supportsFp16 ? "FP16 Fast" : "FP32"} · {g.maxBufferSizeMB}MB
+                            </div>
+                          </div>
+                          <div className="shrink-0 text-right">
+                            <div className="mono text-[10px] font-semibold text-cyan-300">
+                              Score {g.powerScore}
+                            </div>
+                            {hardwareProfile.recommendedMode === g.preference && (
+                              <span className="text-[9px] text-emerald-400 font-semibold">BEST AUTO</span>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+
+                      {hardwareProfile.gpus.length === 0 &&
+                        hardwareProfile.electronGpuDevices
+                          .filter((d) => d.vendorId !== 0x1414)
+                          .map((d, i) => (
+                            <div
+                              key={`${d.vendorId}-${d.deviceId}-${i}`}
+                              className="rounded-lg px-2.5 py-1.5 border border-white/[0.06] bg-white/[0.03] text-[11px]"
+                            >
+                              <div className="text-[#F5F5F7] truncate">{d.description}</div>
+                              <div className="text-[10px] text-[#8E95A5]">
+                                {d.vendorName} {d.active ? "· Active Display" : ""}
+                              </div>
+                            </div>
+                          ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Manual / Auto Selector */}
+                <div className="space-y-1">
+                  <div className="text-[10px] font-medium uppercase tracking-wider text-[#8E95A5]">
+                    GPU Execution Mode
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(
+                      [
+                        { id: "auto", label: "Auto (Best Power)" },
+                        { id: "high-performance", label: "External GPU" },
+                        { id: "low-power", label: "Integrated GPU" },
+                        { id: "cpu", label: "CPU Threads" },
+                      ] as const
+                    ).map((opt) => {
+                      const active = (settings.gpuMode ?? "auto") === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={isSwitchingGpu}
+                          onClick={() => {
+                            onGpuModeChange(opt.id);
+                          }}
+                          className={`apple-btn px-2 py-1.5 rounded-lg text-[11px] font-medium border text-left transition-all disabled:opacity-50 ${
+                            active
+                              ? "bg-[#0A84FF]/25 border-[#0A84FF] text-white"
+                              : "bg-white/[0.04] border-white/[0.08] text-[#B0B7C6] hover:bg-white/[0.09] hover:text-white"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {hardwareProfile?.requiresElectronRelaunch && onRelaunchForGpu && (
+                  <button
+                    type="button"
+                    onClick={onRelaunchForGpu}
+                    className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-amber-600/80 hover:bg-amber-500 text-white transition-colors"
+                  >
+                    <RotateCw size={11} />
+                    Restart PC App to Switch UI/Video GPU
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Export dropdown */}
         <div className="relative" ref={exportDropdownRef}>

@@ -4,11 +4,14 @@ import {
   getSpeedUpRanges,
   buildTimelineChunks,
   mapSourceStartToOutputTime,
+  type TimelineChunk,
 } from "@/lib/syncEngine";
 import {
   audioBufferToStereoPCM,
   renderTimelineBackgroundTrack,
   renderTimelineOriginalTrack,
+  resampleStereoPCM,
+  type StereoPCM,
 } from "@/lib/bgAudioProcessor";
 
 function softLimitSample(v: number): number {
@@ -17,10 +20,13 @@ function softLimitSample(v: number): number {
   return Math.sign(v) * (0.92 + 0.08 * Math.tanh((abs - 0.92) / 0.25));
 }
 
-function encodeWav16BitPCM(audioBuffer: AudioBuffer): ArrayBuffer {
-  const numChannels = audioBuffer.numberOfChannels;
-  const sampleRate = audioBuffer.sampleRate;
-  const numFrames = audioBuffer.length;
+export function encodeStereoPCMToWav(
+  left: Float32Array,
+  right: Float32Array,
+  sampleRate = 44100
+): ArrayBuffer {
+  const numChannels = 2;
+  const numFrames = left.length;
   const bytesPerSample = 2;
   const blockAlign = numChannels * bytesPerSample;
   const dataByteLength = numFrames * blockAlign;
@@ -41,53 +47,135 @@ function encodeWav16BitPCM(audioBuffer: AudioBuffer): ArrayBuffer {
   view.setUint16(20, 1, true); // PCM
   view.setUint16(22, numChannels, true);
   view.setUint32(24, sampleRate, true);
-  writeString(28, "");
   view.setUint32(28, sampleRate * blockAlign, true);
   view.setUint16(32, blockAlign, true);
   view.setUint16(34, 16, true);
   writeString(36, "data");
   view.setUint32(40, dataByteLength, true);
 
-  const channels: Float32Array[] = [];
-  for (let ch = 0; ch < numChannels; ch++) {
-    channels.push(audioBuffer.getChannelData(ch));
-  }
-
   let offset = 44;
   for (let i = 0; i < numFrames; i++) {
-    for (let ch = 0; ch < numChannels; ch++) {
-      const sample = Math.max(-1, Math.min(1, channels[ch][i]));
-      view.setInt16(
-        offset,
-        sample < 0 ? sample * 0x8000 : sample * 0x7fff,
-        true
-      );
-      offset += 2;
-    }
+    const sL = Math.max(-1, Math.min(1, left[i]));
+    view.setInt16(offset, sL < 0 ? sL * 0x8000 : sL * 0x7fff, true);
+    offset += 2;
+
+    const sR = Math.max(-1, Math.min(1, right[i]));
+    view.setInt16(offset, sR < 0 ? sR * 0x8000 : sR * 0x7fff, true);
+    offset += 2;
   }
 
   return buffer;
 }
 
+export interface StitchedClipInput {
+  startAtSec: number;
+  pcm: StereoPCM;
+}
+
 /**
- * Stitch all segment AudioBuffers (plus optional pre-dubbed/original media stem
- * and timeline-synced UVR background track) onto a frame-exact exported timeline.
+ * Pure Float32Array timeline mixer + WAV encoder (runs identically inside Web Workers,
+ * main thread, or Node.js without needing OfflineAudioContext).
  */
-export async function stitchAudio(
+export function mixTimelinePCMToWav(params: {
+  clips: StitchedClipInput[];
+  segmentsMeta: DubbingSegment[];
+  chunks: TimelineChunk[];
+  sourceSpan: number;
+  renderDuration: number;
+  sampleRate: number;
+  bgPCM?: StereoPCM;
+  bgConfig?: BackgroundAudioConfig;
+  origPCM?: StereoPCM;
+  origVolume?: number;
+}): ArrayBuffer {
+  const {
+    clips,
+    segmentsMeta,
+    chunks,
+    sourceSpan,
+    renderDuration,
+    sampleRate,
+    bgPCM,
+    bgConfig,
+    origPCM,
+    origVolume = 0,
+  } = params;
+
+  const frameCount = Math.max(1, Math.ceil(renderDuration * sampleRate));
+  const outL = new Float32Array(frameCount);
+  const outR = new Float32Array(frameCount);
+
+  // Mix synthesized speech clips at exact sample-accurate start positions
+  for (const clip of clips) {
+    const resampled = resampleStereoPCM(clip.pcm, sampleRate);
+    const startIdx = Math.max(0, Math.round(clip.startAtSec * sampleRate));
+    const maxCopy = Math.min(resampled.left.length, frameCount - startIdx);
+    for (let i = 0; i < maxCopy; i++) {
+      outL[startIdx + i] += resampled.left[i];
+      outR[startIdx + i] += resampled.right[i];
+    }
+  }
+
+  const timelineChunksForAudio =
+    chunks.length > 0 ? chunks : buildTimelineChunks([], [], sourceSpan);
+
+  if (origPCM && origVolume > 0.005) {
+    const renderedOrig = renderTimelineOriginalTrack(
+      origPCM,
+      timelineChunksForAudio,
+      renderDuration,
+      origVolume,
+      sampleRate
+    );
+    const mixLen = Math.min(outL.length, renderedOrig.left.length);
+    for (let i = 0; i < mixLen; i++) {
+      outL[i] += renderedOrig.left[i];
+      outR[i] += renderedOrig.right[i];
+    }
+  }
+
+  if (bgPCM && bgConfig?.enabled) {
+    const renderedBg = renderTimelineBackgroundTrack(
+      bgPCM,
+      timelineChunksForAudio,
+      renderDuration,
+      segmentsMeta,
+      bgConfig,
+      sampleRate,
+      origPCM
+    );
+    const mixLen = Math.min(outL.length, renderedBg.left.length);
+    for (let i = 0; i < mixLen; i++) {
+      outL[i] += renderedBg.left[i];
+      outR[i] += renderedBg.right[i];
+    }
+  }
+
+  for (let i = 0; i < outL.length; i++) {
+    outL[i] = softLimitSample(outL[i]);
+    outR[i] = softLimitSample(outR[i]);
+  }
+
+  return encodeStereoPCMToWav(outL, outR, sampleRate);
+}
+
+/**
+ * Compute shared timeline chunks, sourceSpan, renderDuration, and per-segment start times.
+ */
+export function prepareExportTimelinePlan(
   segments: DubbingSegment[],
   totalDuration: number,
-  sampleRate = 44100,
-  bgAudio?: { buffer: AudioBuffer; config: BackgroundAudioConfig },
-  originalAudio?: { buffer: AudioBuffer; volume: number }
-): Promise<ArrayBuffer> {
+  bgDuration = 0,
+  origDuration = 0
+) {
   const freezePoints = getFreezePoints(segments);
   const speedUpRanges = getSpeedUpRanges(segments);
   const maxSegBound = segments.reduce((m, s) => Math.max(m, s.endTime), 0);
   const sourceSpan = Math.max(
     totalDuration || 0,
     maxSegBound,
-    originalAudio?.buffer.duration ?? 0,
-    bgAudio?.buffer.duration ?? 0
+    origDuration,
+    bgDuration
   );
   const hasEdits = freezePoints.length > 0 || speedUpRanges.length > 0;
   const chunks = hasEdits
@@ -114,64 +202,47 @@ export async function stitchAudio(
   }, 0);
 
   const renderDuration = Math.max(timelineEnd, maxSegEnd, 1);
-  const frameCount = Math.ceil(renderDuration * sampleRate);
-  const offlineCtx = new OfflineAudioContext(2, frameCount, sampleRate);
+  return { chunks, sourceSpan, renderDuration, getStartAt };
+}
 
+/**
+ * Stitch all segment AudioBuffers (plus optional pre-dubbed/original media stem
+ * and timeline-synced UVR background track) onto a frame-exact exported timeline.
+ */
+export async function stitchAudio(
+  segments: DubbingSegment[],
+  totalDuration: number,
+  sampleRate = 44100,
+  bgAudio?: { buffer: AudioBuffer; config: BackgroundAudioConfig },
+  originalAudio?: { buffer: AudioBuffer; volume: number }
+): Promise<ArrayBuffer> {
+  const { chunks, sourceSpan, renderDuration, getStartAt } =
+    prepareExportTimelinePlan(
+      segments,
+      totalDuration,
+      bgAudio?.buffer.duration ?? 0,
+      originalAudio?.buffer.duration ?? 0
+    );
+
+  const clips: StitchedClipInput[] = [];
   for (const seg of segments) {
     if (!seg.audioBuffer) continue;
-    const source = offlineCtx.createBufferSource();
-    source.buffer = seg.audioBuffer;
-    source.connect(offlineCtx.destination);
-    source.start(getStartAt(seg));
+    clips.push({
+      startAtSec: getStartAt(seg),
+      pcm: audioBufferToStereoPCM(seg.audioBuffer),
+    });
   }
 
-  const rendered = await offlineCtx.startRendering();
-  const outL = rendered.getChannelData(0);
-  const outR = rendered.getChannelData(1);
-
-  const timelineChunksForAudio =
-    chunks.length > 0 ? chunks : buildTimelineChunks([], [], sourceSpan);
-
-  const origPCM = originalAudio
-    ? audioBufferToStereoPCM(originalAudio.buffer)
-    : undefined;
-
-  if (origPCM && originalAudio && originalAudio.volume > 0.005) {
-    const renderedOrig = renderTimelineOriginalTrack(
-      origPCM,
-      timelineChunksForAudio,
-      renderDuration,
-      originalAudio.volume,
-      sampleRate
-    );
-    const mixLen = Math.min(outL.length, renderedOrig.left.length);
-    for (let i = 0; i < mixLen; i++) {
-      outL[i] += renderedOrig.left[i];
-      outR[i] += renderedOrig.right[i];
-    }
-  }
-
-  if (bgAudio && bgAudio.config.enabled) {
-    const bgPCM = renderTimelineBackgroundTrack(
-      audioBufferToStereoPCM(bgAudio.buffer),
-      timelineChunksForAudio,
-      renderDuration,
-      segments,
-      bgAudio.config,
-      sampleRate,
-      origPCM
-    );
-    const mixLen = Math.min(outL.length, bgPCM.left.length);
-    for (let i = 0; i < mixLen; i++) {
-      outL[i] += bgPCM.left[i];
-      outR[i] += bgPCM.right[i];
-    }
-  }
-
-  for (let i = 0; i < outL.length; i++) {
-    outL[i] = softLimitSample(outL[i]);
-    outR[i] = softLimitSample(outR[i]);
-  }
-
-  return encodeWav16BitPCM(rendered);
+  return mixTimelinePCMToWav({
+    clips,
+    segmentsMeta: segments,
+    chunks,
+    sourceSpan,
+    renderDuration,
+    sampleRate,
+    bgPCM: bgAudio ? audioBufferToStereoPCM(bgAudio.buffer) : undefined,
+    bgConfig: bgAudio?.config,
+    origPCM: originalAudio ? audioBufferToStereoPCM(originalAudio.buffer) : undefined,
+    origVolume: originalAudio?.volume ?? 0,
+  });
 }

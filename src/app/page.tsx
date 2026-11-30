@@ -40,7 +40,9 @@ import {
   renderTimelineBackgroundTrack,
   stereoPCMToAudioBuffer,
 } from "@/lib/bgAudioProcessor";
-import { stitchAudio } from "@/lib/audioStitcher";
+import { prepareExportTimelinePlan, stitchAudio } from "@/lib/audioStitcher";
+import { audioDspWorker } from "@/lib/dspWorkerClient";
+import { probeSystemHardware } from "@/lib/gpuProfiler";
 import { muxVideoWithAudio } from "@/lib/videoMuxer";
 
 // Types
@@ -49,6 +51,8 @@ import type {
   GlobalSettings,
   ExportFormat,
   BackgroundAudioConfig,
+  GpuComputeMode,
+  SystemHardwareProfile,
 } from "@/types/dubbing";
 
 export default function Home() {
@@ -95,12 +99,16 @@ export default function Home() {
   const [origDecodeSeq, setOrigDecodeSeq] = useState(0);
   const [bgAudioConfig, setBgAudioConfig] = useState<BackgroundAudioConfig | null>(null);
   const [bgTimelineBuffer, setBgTimelineBuffer] = useState<AudioBuffer | null>(null);
+  const [hardwareProfile, setHardwareProfile] = useState<SystemHardwareProfile | null>(null);
+  const [activeTtsBackend, setActiveTtsBackend] = useState<string>("");
+  const [isSwitchingGpu, setIsSwitchingGpu] = useState(false);
   const [settings, setSettings] = useState<GlobalSettings>({
     lang: "hi",
     voice: "M2",
     speed: 1.0,
     steps: 5,
     autoSyncEnabled: true,
+    gpuMode: "auto",
   });
 
   // ─── Refs ─────────────────────────────────────────────────────────────────
@@ -120,6 +128,8 @@ export default function Home() {
   const bgEnergyScaleRef = useRef<number>(1.0);
   const bgAudioConfigRef = useRef<BackgroundAudioConfig | null>(bgAudioConfig);
   bgAudioConfigRef.current = bgAudioConfig;
+  const bgRenderSeqRef = useRef(0);
+  const analysisSeqRef = useRef(0);
   const settingsRef = useRef<GlobalSettings>(settings);
   settingsRef.current = settings;
   const ttsQueueRef = useRef<Array<{ id: number; speedOverride?: number }>>([]);
@@ -166,60 +176,119 @@ export default function Home() {
     source.start();
   }, []);
 
+  // Probe multi-GPU + CPU hardware & restore saved GPU mode on startup
+  useEffect(() => {
+    let savedMode: GpuComputeMode = "auto";
+    try {
+      const stored = window.localStorage.getItem("dubstudio_gpu_mode");
+      if (stored === "auto" || stored === "high-performance" || stored === "low-power" || stored === "cpu") {
+        savedMode = stored;
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+    setSettings((prev) => ({ ...prev, gpuMode: savedMode }));
+    void probeSystemHardware(savedMode).then(setHardwareProfile);
+  }, []);
+
   const runDeepWaveformAnalysis = useCallback(
     (buffer: AudioBuffer, skipAutoAlign = false) => {
       originalAudioBufferRef.current = buffer;
       setOrigDecodeSeq((c) => c + 1);
+      const runSeq = ++analysisSeqRef.current;
 
-      // If UVR background was uploaded BEFORE original media, auto-align it now
-      let activeDualStem = getDualStemContext();
-      if (!skipAutoAlign && bgAudioBufferRef.current && bgAudioConfigRef.current) {
-        const align = alignBackgroundAudioBuffers(buffer, bgAudioBufferRef.current);
-        bgEnergyScaleRef.current = align.energyScale;
-        const updatedCfg: BackgroundAudioConfig = {
-          ...bgAudioConfigRef.current,
-          syncOffsetSec: align.offsetSec,
-          syncConfidence: align.confidence,
-        };
-        bgAudioConfigRef.current = updatedCfg;
-        setBgAudioConfig(updatedCfg);
-        if (segmentsRef.current.length === 0) {
-          setOriginalVolume(1.0);
+      void (async () => {
+        let activeOffset = bgAudioConfigRef.current?.syncOffsetSec ?? 0;
+        let useDual = Boolean(bgAudioBufferRef.current && bgAudioConfigRef.current?.enabled);
+
+        try {
+          await audioDspWorker.cacheMediaAudio(buffer);
+
+          // If UVR background was uploaded BEFORE media, auto-align off-thread now
+          if (!skipAutoAlign && bgAudioBufferRef.current && bgAudioConfigRef.current) {
+            const align = await audioDspWorker.alignBackground();
+            if (analysisSeqRef.current !== runSeq) return;
+            bgEnergyScaleRef.current = align.energyScale;
+            activeOffset = align.offsetSec;
+            const updatedCfg: BackgroundAudioConfig = {
+              ...bgAudioConfigRef.current,
+              syncOffsetSec: align.offsetSec,
+              syncConfidence: align.confidence,
+            };
+            bgAudioConfigRef.current = updatedCfg;
+            setBgAudioConfig(updatedCfg);
+            if (segmentsRef.current.length === 0) {
+              setOriginalVolume(1.0);
+            }
+            useDual = updatedCfg.enabled;
+          }
+
+          if (segmentsRef.current.length === 0) return;
+          const analysisMap = await audioDspWorker.analyzeWaveforms(
+            segmentsRef.current,
+            useDual,
+            activeOffset,
+            bgEnergyScaleRef.current
+          );
+          if (analysisSeqRef.current !== runSeq) return;
+
+          setSegments((prev) => {
+            if (prev.length === 0) return prev;
+            const isAuto = settingsRef.current?.autoSyncEnabled !== false;
+            return prev.map((s) => {
+              const analysis = analysisMap.get(s.id);
+              const merged: DubbingSegment = {
+                ...s,
+                waveformAnalysis: analysis
+                  ? { ...s.waveformAnalysis, ...analysis }
+                  : s.waveformAnalysis,
+              };
+              return computeSyncStatus(merged, isAuto);
+            });
+          });
+        } catch {
+          // Graceful main-thread fallback if DSP worker unavailable
+          let activeDualStem = getDualStemContext();
+          if (!skipAutoAlign && bgAudioBufferRef.current && bgAudioConfigRef.current) {
+            const align = alignBackgroundAudioBuffers(buffer, bgAudioBufferRef.current);
+            bgEnergyScaleRef.current = align.energyScale;
+            const updatedCfg: BackgroundAudioConfig = {
+              ...bgAudioConfigRef.current,
+              syncOffsetSec: align.offsetSec,
+              syncConfidence: align.confidence,
+            };
+            bgAudioConfigRef.current = updatedCfg;
+            setBgAudioConfig(updatedCfg);
+            if (updatedCfg.enabled) {
+              activeDualStem = {
+                bgBuffer: bgAudioBufferRef.current,
+                bgOffsetSec: updatedCfg.syncOffsetSec,
+                energyScale: align.energyScale,
+              };
+            }
+          }
+          setSegments((prev) => {
+            if (prev.length === 0) return prev;
+            const analysisMap = analyzeSegmentsWaveforms(buffer, prev, activeDualStem);
+            const isAuto = settingsRef.current?.autoSyncEnabled !== false;
+            return prev.map((s) => {
+              const analysis = analysisMap.get(s.id);
+              const merged: DubbingSegment = {
+                ...s,
+                waveformAnalysis: analysis
+                  ? { ...s.waveformAnalysis, ...analysis }
+                  : s.waveformAnalysis,
+              };
+              return computeSyncStatus(merged, isAuto);
+            });
+          });
         }
-        if (updatedCfg.enabled) {
-          activeDualStem = {
-            bgBuffer: bgAudioBufferRef.current,
-            bgOffsetSec: updatedCfg.syncOffsetSec,
-            energyScale: align.energyScale,
-          };
-        }
-      }
-
-      setSegments((prev) => {
-        if (prev.length === 0) return prev;
-        const analysisMap = analyzeSegmentsWaveforms(
-          buffer,
-          prev,
-          activeDualStem
-        );
-        const isAuto = settingsRef.current?.autoSyncEnabled !== false;
-
-        return prev.map((s) => {
-          const analysis = analysisMap.get(s.id);
-          const merged: DubbingSegment = {
-            ...s,
-            waveformAnalysis: analysis
-              ? { ...s.waveformAnalysis, ...analysis }
-              : s.waveformAnalysis,
-          };
-          return computeSyncStatus(merged, isAuto);
-        });
-      });
+      })();
     },
     [getDualStemContext]
   );
 
-  // Rebuild synced live preview UVR Background AudioBuffer cleanly whenever timeline or BG settings change
+  // Off-thread synced live preview UVR Background AudioBuffer rebuild (zero UI freeze on sliders)
   useEffect(() => {
     const bgBuf = bgAudioBufferRef.current;
     if (!bgBuf || !bgAudioConfig || !bgAudioConfig.enabled) {
@@ -227,43 +296,76 @@ export default function Home() {
       return;
     }
 
+    const reqSeq = ++bgRenderSeqRef.current;
     const timer = setTimeout(() => {
-      try {
-        const ctx = audioContextRef.current ?? new AudioContext();
-        audioContextRef.current = ctx;
+      void (async () => {
+        try {
+          const ctx = audioContextRef.current ?? new AudioContext();
+          audioContextRef.current = ctx;
 
-        const freezePoints = getFreezePoints(segments);
-        const speedUpRanges = getSpeedUpRanges(segments);
-        const maxSegBound = segments.reduce((m, s) => Math.max(m, s.endTime), 0);
-        const sourceSpan = Math.max(
-          duration || 0,
-          maxSegBound,
-          originalAudioBufferRef.current?.duration ?? 0,
-          bgBuf.duration,
-          1
-        );
-        const chunks = buildTimelineChunks(freezePoints, speedUpRanges, sourceSpan);
-        const timelineEnd =
-          chunks.length > 0 ? chunks[chunks.length - 1].outputEnd : sourceSpan;
+          const freezePoints = getFreezePoints(segments);
+          const speedUpRanges = getSpeedUpRanges(segments);
+          const maxSegBound = segments.reduce((m, s) => Math.max(m, s.endTime), 0);
+          const sourceSpan = Math.max(
+            duration || 0,
+            maxSegBound,
+            originalAudioBufferRef.current?.duration ?? 0,
+            bgBuf.duration,
+            1
+          );
+          const chunks = buildTimelineChunks(freezePoints, speedUpRanges, sourceSpan);
+          const timelineEnd =
+            chunks.length > 0 ? chunks[chunks.length - 1].outputEnd : sourceSpan;
 
-        const origPCMForDuck = originalAudioBufferRef.current
-          ? audioBufferToStereoPCM(originalAudioBufferRef.current)
-          : undefined;
-
-        const pcm = renderTimelineBackgroundTrack(
-          audioBufferToStereoPCM(bgBuf),
-          chunks,
-          Math.max(timelineEnd, 1),
-          segments,
-          bgAudioConfig,
-          ctx.sampleRate,
-          origPCMForDuck
-        );
-        setBgTimelineBuffer(stereoPCMToAudioBuffer(pcm, ctx));
-      } catch {
-        setBgTimelineBuffer(null);
-      }
-    }, 100);
+          const renderedBuf = await audioDspWorker.renderBgTimeline(
+            chunks,
+            Math.max(timelineEnd, 1),
+            segments,
+            bgAudioConfig,
+            ctx.sampleRate,
+            ctx
+          );
+          if (bgRenderSeqRef.current === reqSeq) {
+            setBgTimelineBuffer(renderedBuf);
+          }
+        } catch {
+          try {
+            const ctx = audioContextRef.current ?? new AudioContext();
+            audioContextRef.current = ctx;
+            const freezePoints = getFreezePoints(segments);
+            const speedUpRanges = getSpeedUpRanges(segments);
+            const maxSegBound = segments.reduce((m, s) => Math.max(m, s.endTime), 0);
+            const sourceSpan = Math.max(
+              duration || 0,
+              maxSegBound,
+              originalAudioBufferRef.current?.duration ?? 0,
+              bgBuf.duration,
+              1
+            );
+            const chunks = buildTimelineChunks(freezePoints, speedUpRanges, sourceSpan);
+            const timelineEnd =
+              chunks.length > 0 ? chunks[chunks.length - 1].outputEnd : sourceSpan;
+            const origPCMForDuck = originalAudioBufferRef.current
+              ? audioBufferToStereoPCM(originalAudioBufferRef.current)
+              : undefined;
+            const pcm = renderTimelineBackgroundTrack(
+              audioBufferToStereoPCM(bgBuf),
+              chunks,
+              Math.max(timelineEnd, 1),
+              segments,
+              bgAudioConfig,
+              ctx.sampleRate,
+              origPCMForDuck
+            );
+            if (bgRenderSeqRef.current === reqSeq) {
+              setBgTimelineBuffer(stereoPCMToAudioBuffer(pcm, ctx));
+            }
+          } catch {
+            if (bgRenderSeqRef.current === reqSeq) setBgTimelineBuffer(null);
+          }
+        }
+      })();
+    }, 80);
 
     return () => clearTimeout(timer);
   }, [bgAudioConfig, segments, duration, origDecodeSeq]);
@@ -283,10 +385,17 @@ export default function Home() {
         setModelReady(true);
         setIsModelCached(true);
         setIsDownloadingModel(false);
+        setIsSwitchingGpu(false);
         setShowDownloadModal(false);
         setModelError(null);
         setTtsProgress(0);
-        setStatusMessage("Supertonic 3 Ready (Cached in Browser)");
+        const backendDesc = payload?.adapterName
+          ? `${payload.adapterName} · ${(payload.dtype || "fp32").toUpperCase()}`
+          : "Cached in Browser";
+        if (payload?.adapterName) {
+          setActiveTtsBackend(backendDesc);
+        }
+        setStatusMessage(`Supertonic 3 Ready (${backendDesc})`);
         setStatusType("success");
         setCtaLabel("Generate All TTS →");
       }
@@ -304,6 +413,7 @@ export default function Home() {
 
       if (type === "INIT_ERROR") {
         setIsDownloadingModel(false);
+        setIsSwitchingGpu(false);
         setTtsProgress(0);
         setModelError(payload.error);
         setStatusMessage("⚠ TTS model failed to load: " + payload.error);
@@ -600,7 +710,67 @@ export default function Home() {
       speedBytesPerSec: 0,
       currentFile: "Connecting to Hugging Face...",
     });
-    ttsWorkerRef.current.postMessage({ type: "INIT" });
+    ttsWorkerRef.current.postMessage({
+      type: "INIT",
+      payload: { gpuMode: settingsRef.current?.gpuMode ?? "auto" },
+    });
+  }, []);
+
+  const handleGpuModeChange = useCallback(async (mode: GpuComputeMode) => {
+    try {
+      window.localStorage.setItem("dubstudio_gpu_mode", mode);
+    } catch {
+      // ignore storage errors
+    }
+    setSettings((prev) => ({ ...prev, gpuMode: mode }));
+
+    let needsRelaunch = false;
+    try {
+      const win = window as unknown as {
+        ElectronAPI?: {
+          setGpuPreference?: (m: GpuComputeMode) => Promise<{ needsRelaunch?: boolean }>;
+        };
+      };
+      if (win.ElectronAPI?.setGpuPreference) {
+        const res = await win.ElectronAPI.setGpuPreference(mode);
+        needsRelaunch = Boolean(res?.needsRelaunch);
+      }
+    } catch {
+      // ignore Electron IPC errors in browser mode
+    }
+
+    const updatedProf = await probeSystemHardware(mode);
+    setHardwareProfile({ ...updatedProf, requiresElectronRelaunch: needsRelaunch });
+
+    if (modelReady && ttsWorkerRef.current && !isProcessingQueueRef.current) {
+      setIsSwitchingGpu(true);
+      setStatusMessage(`Switching Supertonic 3 compute engine to ${mode.toUpperCase()}...`);
+      setStatusType("info");
+      ttsWorkerRef.current.postMessage({
+        type: "INIT",
+        payload: { gpuMode: mode, forceReload: true },
+      });
+    } else {
+      setStatusMessage(
+        `GPU compute preference set to ${
+          mode === "auto"
+            ? "Auto (Compare Power)"
+            : mode === "high-performance"
+            ? "External / High-Perf GPU"
+            : mode === "low-power"
+            ? "Integrated GPU"
+            : "CPU Multi-Thread"
+        }`
+      );
+      setStatusType("info");
+    }
+  }, [modelReady]);
+
+  const handleRelaunchForGpu = useCallback(() => {
+    const win = window as unknown as {
+      ElectronAPI?: { relaunchApp?: () => void };
+    };
+    win.ElectronAPI?.relaunchApp?.();
   }, []);
 
   // ─── Handlers ─────────────────────────────────────────────────────────────
@@ -608,6 +778,7 @@ export default function Home() {
     (file: File) => {
       if (mediaURL) URL.revokeObjectURL(mediaURL);
       originalAudioBufferRef.current = null;
+      void audioDspWorker.cacheMediaAudio(null).catch(() => {});
       const url = URL.createObjectURL(file);
       const isVid =
         file.type.startsWith("video/") ||
@@ -634,14 +805,24 @@ export default function Home() {
 
         let offsetSec = 0;
         let confidence = 0;
-        if (originalAudioBufferRef.current) {
-          const align = alignBackgroundAudioBuffers(
-            originalAudioBufferRef.current,
-            decoded
-          );
-          offsetSec = align.offsetSec;
-          confidence = align.confidence;
-          bgEnergyScaleRef.current = align.energyScale;
+        try {
+          await audioDspWorker.cacheBgAudio(decoded);
+          if (originalAudioBufferRef.current) {
+            const align = await audioDspWorker.alignBackground();
+            offsetSec = align.offsetSec;
+            confidence = align.confidence;
+            bgEnergyScaleRef.current = align.energyScale;
+          }
+        } catch {
+          if (originalAudioBufferRef.current) {
+            const align = alignBackgroundAudioBuffers(
+              originalAudioBufferRef.current,
+              decoded
+            );
+            offsetSec = align.offsetSec;
+            confidence = align.confidence;
+            bgEnergyScaleRef.current = align.energyScale;
+          }
         }
 
         const nextConfig: BackgroundAudioConfig = {
@@ -658,10 +839,8 @@ export default function Home() {
 
         const hasSrtSegments = segmentsRef.current.length > 0;
         if (hasSrtSegments) {
-          // SRT dubbing workflow: mute original English vocal stem automatically
           setOriginalVolume(0);
         } else {
-          // No-SRT pre-dubbed video mode: preserve media voice track at 100%
           setOriginalVolume(1.0);
         }
 
@@ -699,6 +878,7 @@ export default function Home() {
     bgAudioBufferRef.current = null;
     bgAudioConfigRef.current = null;
     bgEnergyScaleRef.current = 1.0;
+    void audioDspWorker.cacheBgAudio(null).catch(() => {});
     setBgAudioConfig(null);
     setBgTimelineBuffer(null);
     setOriginalVolume(0.12);
@@ -727,30 +907,39 @@ export default function Home() {
 
   const handleBgAutoAlign = useCallback(() => {
     if (!originalAudioBufferRef.current || !bgAudioBufferRef.current) return;
-    const align = alignBackgroundAudioBuffers(
-      originalAudioBufferRef.current,
-      bgAudioBufferRef.current
-    );
-    bgEnergyScaleRef.current = align.energyScale;
-    setBgAudioConfig((prev) => {
-      if (!prev) return null;
-      const next = {
-        ...prev,
-        syncOffsetSec: align.offsetSec,
-        syncConfidence: align.confidence,
-      };
-      bgAudioConfigRef.current = next;
-      return next;
-    });
-    runDeepWaveformAnalysis(originalAudioBufferRef.current, true);
-    setStatusMessage(
-      `Re-matched UVR Background: ${
-        align.offsetSec >= 0 ? "+" : ""
-      }${Math.round(align.offsetSec * 1000)}ms (${Math.round(
-        align.confidence * 100
-      )}% match)`
-    );
-    setStatusType("success");
+    void (async () => {
+      let align;
+      try {
+        align = await audioDspWorker.alignBackground();
+      } catch {
+        align = alignBackgroundAudioBuffers(
+          originalAudioBufferRef.current!,
+          bgAudioBufferRef.current!
+        );
+      }
+      bgEnergyScaleRef.current = align.energyScale;
+      setBgAudioConfig((prev) => {
+        if (!prev) return null;
+        const next = {
+          ...prev,
+          syncOffsetSec: align.offsetSec,
+          syncConfidence: align.confidence,
+        };
+        bgAudioConfigRef.current = next;
+        return next;
+      });
+      if (originalAudioBufferRef.current) {
+        runDeepWaveformAnalysis(originalAudioBufferRef.current, true);
+      }
+      setStatusMessage(
+        `Re-matched UVR Background: ${
+          align.offsetSec >= 0 ? "+" : ""
+        }${Math.round(align.offsetSec * 1000)}ms (${Math.round(
+          align.confidence * 100
+        )}% match)`
+      );
+      setStatusType("success");
+    })();
   }, [runDeepWaveformAnalysis]);
 
   const splitTextUnits = (raw: string): string[] => {
@@ -1222,23 +1411,19 @@ export default function Home() {
       const downloadBlob = async (blob: Blob, filename: string, mimeType: string) => {
         const win = window as unknown as {
           ElectronAPI?: {
-            saveFile: (opts: { filename: string; mimeType: string; base64Data: string }) => Promise<boolean>;
+            saveFile: (opts: {
+              filename: string;
+              mimeType: string;
+              base64Data?: string;
+              binaryData?: Uint8Array;
+            }) => Promise<boolean>;
           };
         };
 
-        // Native Windows PC desktop save dialog
+        // Native Windows PC desktop save dialog (zero-copy binary transfer)
         if (win.ElectronAPI?.saveFile) {
-          const b64 = await new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onloadend = () => {
-              const dataUrl = (reader.result as string) || "";
-              const base64 = dataUrl.split(",")[1] || "";
-              resolve(base64);
-            };
-            reader.onerror = reject;
-            reader.readAsDataURL(blob);
-          });
-          await win.ElectronAPI.saveFile({ filename, mimeType, base64Data: b64 });
+          const binaryData = new Uint8Array(await blob.arrayBuffer());
+          await win.ElectronAPI.saveFile({ filename, mimeType, binaryData });
           return;
         }
 
@@ -1331,14 +1516,36 @@ export default function Home() {
             ? Math.min(48000, bgAudioBufferRef.current.sampleRate)
             : 44100;
 
-        setExportStage("Stitching dubbed audio & UVR background...");
-        const wav = await stitchAudio(
-          segments,
-          effectiveDuration,
-          preferredRate,
-          bgArg,
-          origArg
-        );
+        setExportStage("Stitching dubbed audio & UVR background (Background Worker)...");
+        let wav: ArrayBuffer;
+        try {
+          if (origBuf) await audioDspWorker.cacheMediaAudio(origBuf);
+          if (bgAudioBufferRef.current) await audioDspWorker.cacheBgAudio(bgAudioBufferRef.current);
+          const plan = prepareExportTimelinePlan(
+            segments,
+            effectiveDuration,
+            bgAudioBufferRef.current?.duration ?? 0,
+            origBuf?.duration ?? 0
+          );
+          wav = await audioDspWorker.stitchWav({
+            segments,
+            getStartAt: plan.getStartAt,
+            chunks: plan.chunks,
+            sourceSpan: plan.sourceSpan,
+            renderDuration: plan.renderDuration,
+            sampleRate: preferredRate,
+            bgConfig: bgArg?.config,
+            origVolume: origArg?.volume ?? 0,
+          });
+        } catch {
+          wav = await stitchAudio(
+            segments,
+            effectiveDuration,
+            preferredRate,
+            bgArg,
+            origArg
+          );
+        }
 
         if (format === "wav") {
           setExportProgress(100);
@@ -1456,6 +1663,253 @@ export default function Home() {
     );
   }, []);
 
+  const handleOpenVoiceSamples = useCallback(() => setShowVoiceSamples(true), []);
+
+  const handleTextChange = useCallback((id: number, text: string) => {
+    autoFitAttemptedRef.current.delete(id);
+    setSegments((prev) =>
+      prev.map((s) =>
+        s.id === id
+          ? {
+              ...s,
+              text,
+              audioBuffer: undefined,
+              audioDuration: undefined,
+              freezeExtend: false,
+              shortSpeedUp: false,
+              syncStatus: "pending",
+            }
+          : s
+      )
+    );
+  }, []);
+
+  const handleVoiceChange = useCallback((id: number, voice: string) => {
+    autoFitAttemptedRef.current.delete(id);
+    setSegments((prev) =>
+      prev.map((s) =>
+        s.id === id
+          ? {
+              ...s,
+              voice,
+              audioBuffer: undefined,
+              audioDuration: undefined,
+              freezeExtend: false,
+              shortSpeedUp: false,
+              syncStatus: "pending",
+            }
+          : s
+      )
+    );
+  }, []);
+
+  const handleSpeedChange = useCallback((id: number, speed: number | "auto") => {
+    autoFitAttemptedRef.current.delete(id);
+    setSegments((prev) =>
+      prev.map((s) =>
+        s.id === id
+          ? {
+              ...s,
+              speed,
+              audioBuffer: undefined,
+              audioDuration: undefined,
+              freezeExtend: false,
+              shortSpeedUp: false,
+              syncStatus: "pending",
+            }
+          : s
+      )
+    );
+  }, []);
+
+  const handleStepsChange = useCallback((id: number, steps: number) => {
+    setSegments((prev) =>
+      prev.map((s) => (s.id === id ? { ...s, steps } : s))
+    );
+  }, []);
+
+  const handleSelectSegment = useCallback((id: number, selected: boolean) => {
+    setSegments((prev) =>
+      prev.map((s) => (s.id === id ? { ...s, selected } : s))
+    );
+  }, []);
+
+  const handleToggleFreezeExtend = useCallback((id: number) => {
+    setSegments((prev) =>
+      prev.map((s) =>
+        s.id === id
+          ? { ...s, freezeExtend: !s.freezeExtend, shortSpeedUp: false }
+          : s
+      )
+    );
+  }, []);
+
+  const handleToggleShortSpeedUp = useCallback((id: number) => {
+    setSegments((prev) =>
+      prev.map((s) =>
+        s.id === id
+          ? { ...s, shortSpeedUp: !s.shortSpeedUp, freezeExtend: false }
+          : s
+      )
+    );
+  }, []);
+
+  const handleAddManualFreeze = useCallback((id: number, atTime: number, dur: number) => {
+    setSegments((prev) =>
+      prev.map((s) => {
+        if (s.id !== id) return s;
+        const existing = s.manualFreezes ?? [];
+        return {
+          ...s,
+          manualFreezes: [
+            ...existing,
+            {
+              id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              atTime,
+              duration: dur,
+            },
+          ],
+        };
+      })
+    );
+  }, []);
+
+  const handleRemoveManualFreeze = useCallback((id: number, freezeId: string) => {
+    setSegments((prev) =>
+      prev.map((s) =>
+        s.id === id
+          ? {
+              ...s,
+              manualFreezes: (s.manualFreezes ?? []).filter((m) => m.id !== freezeId),
+            }
+          : s
+      )
+    );
+  }, []);
+
+  const handleSnapToOriginal = useCallback(
+    (id: number) => {
+      const dualStem = getDualStemContext();
+      setSegments((prev) =>
+        prev.map((s) => {
+          if (s.id !== id || s.originalStartTime === undefined) return s;
+          const newStart = s.originalStartTime;
+          const newEnd = s.originalEndTime ?? s.endTime;
+          const buf = originalAudioBufferRef.current;
+          let wa = s.waveformAnalysis;
+          if (buf) {
+            const m = analyzeAudioRange(buf, newStart, newEnd, undefined, dualStem);
+            wa = {
+              ...wa,
+              origSpeechStart: m.speechStart,
+              origSpeechEnd: m.speechEnd,
+              origSpeechDuration: m.speechDuration,
+              origActiveSpeechDur: m.activeSpeechDur,
+              origLeadingSilence: m.leadingSilence,
+              origSilenceAfter: m.silenceAfter,
+              origInternalPauses: m.internalPauses,
+              origAvgRMS: m.avgRMS,
+              usedUvrSubtraction: Boolean(dualStem),
+            };
+          }
+          return computeSyncStatus(
+            {
+              ...s,
+              startTime: newStart,
+              endTime: newEnd,
+              waveformAnalysis: wa,
+            },
+            settingsRef.current?.autoSyncEnabled !== false
+          );
+        })
+      );
+    },
+    [getDualStemContext]
+  );
+
+  const handleDeleteSegment = useCallback((id: number) => {
+    setSegments((prev) => prev.filter((s) => s.id !== id));
+  }, []);
+
+  const handleToggleShowOriginal = useCallback(() => setShowOriginal((p) => !p), []);
+
+  const handleSegmentRegionUpdate = useCallback(
+    (id: number, start: number, end: number) => {
+      const dualStem = getDualStemContext();
+      setSegments((prev) =>
+        prev.map((s) => {
+          if (s.id !== id) return s;
+          const buf = originalAudioBufferRef.current;
+          let wa = s.waveformAnalysis;
+          if (buf) {
+            const m = analyzeAudioRange(buf, start, end, undefined, dualStem);
+            wa = {
+              ...wa,
+              origSpeechStart: m.speechStart,
+              origSpeechEnd: m.speechEnd,
+              origSpeechDuration: m.speechDuration,
+              origActiveSpeechDur: m.activeSpeechDur,
+              origLeadingSilence: m.leadingSilence,
+              origSilenceAfter: m.silenceAfter,
+              origInternalPauses: m.internalPauses,
+              origAvgRMS: m.avgRMS,
+              usedUvrSubtraction: Boolean(dualStem),
+            };
+          }
+          const updatedSeg: DubbingSegment = {
+            ...s,
+            startTime: start,
+            endTime: end,
+            waveformAnalysis: wa,
+          };
+          return computeSyncStatus(
+            updatedSeg,
+            settingsRef.current?.autoSyncEnabled !== false
+          );
+        })
+      );
+    },
+    [getDualStemContext]
+  );
+
+  const handleAddFreezeAtTime = useCallback((atTime: number, freezeDur: number) => {
+    const curSegs = segmentsRef.current;
+    if (curSegs.length === 0) return;
+    const targetSeg =
+      curSegs.find((s) => atTime >= s.startTime && atTime <= s.endTime) ??
+      curSegs.reduce((best, cur) =>
+        Math.abs((cur.startTime + cur.endTime) / 2 - atTime) <
+        Math.abs((best.startTime + best.endTime) / 2 - atTime)
+          ? cur
+          : best
+      );
+    const clampedAt = Math.max(
+      targetSeg.startTime,
+      Math.min(targetSeg.endTime, atTime)
+    );
+    setSegments((prev) =>
+      prev.map((s) => {
+        if (s.id !== targetSeg.id) return s;
+        return {
+          ...s,
+          freezeExtend: true,
+          manualFreezes: [
+            ...(s.manualFreezes ?? []),
+            {
+              id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              atTime: clampedAt,
+              duration: freezeDur,
+            },
+          ],
+        };
+      })
+    );
+    setActiveSegmentId(targetSeg.id);
+    setStatusMessage(
+      `Added ${freezeDur.toFixed(1)}s Freeze+Zoom at ${atTime.toFixed(1)}s (Segment #${targetSeg.id})`
+    );
+  }, []);
+
   // ─── Render ───────────────────────────────────────────────────────────────
   return (
     <div
@@ -1470,12 +1924,17 @@ export default function Home() {
         bgAudioName={bgAudioConfig?.fileName}
         settings={settings}
         onSettingsChange={handleSettingsChange}
-        onOpenVoiceSamples={() => setShowVoiceSamples(true)}
+        onOpenVoiceSamples={handleOpenVoiceSamples}
         onExport={handleExport}
         hasMedia={!!mediaFile}
         hasVideo={isVideo}
         hasSegments={segments.length > 0}
         isExporting={isExporting}
+        hardwareProfile={hardwareProfile}
+        activeTtsBackend={activeTtsBackend}
+        isSwitchingGpu={isSwitchingGpu}
+        onGpuModeChange={handleGpuModeChange}
+        onRelaunchForGpu={handleRelaunchForGpu}
       />
 
       <div
@@ -1502,43 +1961,7 @@ export default function Home() {
           bgTimelineBuffer={bgTimelineBuffer}
           onBgConfigChange={handleBgConfigChange}
           onBgAutoAlign={handleBgAutoAlign}
-          onAddFreezeAtTime={(atTime, freezeDur) => {
-            if (segments.length === 0) return;
-            // Find segment containing atTime, or nearest segment
-            let targetSeg =
-              segments.find((s) => atTime >= s.startTime && atTime <= s.endTime) ??
-              segments.reduce((best, cur) =>
-                Math.abs((cur.startTime + cur.endTime) / 2 - atTime) <
-                Math.abs((best.startTime + best.endTime) / 2 - atTime)
-                  ? cur
-                  : best
-              );
-            const clampedAt = Math.max(
-              targetSeg.startTime,
-              Math.min(targetSeg.endTime, atTime)
-            );
-            setSegments((prev) =>
-              prev.map((s) => {
-                if (s.id !== targetSeg.id) return s;
-                return {
-                  ...s,
-                  freezeExtend: true,
-                  manualFreezes: [
-                    ...(s.manualFreezes ?? []),
-                    {
-                      id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                      atTime: clampedAt,
-                      duration: freezeDur,
-                    },
-                  ],
-                };
-              })
-            );
-            setActiveSegmentId(targetSeg.id);
-            setStatusMessage(
-              `Added ${freezeDur.toFixed(1)}s Freeze+Zoom at ${atTime.toFixed(1)}s (Segment #${targetSeg.id})`
-            );
-          }}
+          onAddFreezeAtTime={handleAddFreezeAtTime}
           />
         </div>
 
@@ -1549,42 +1972,8 @@ export default function Home() {
             segments={segments}
             currentTime={currentTime}
             onSeek={setCurrentTime}
-            onSegmentClick={(id) => setActiveSegmentId(id)}
-            onSegmentRegionUpdate={(id, start, end) => {
-              const dualStem = getDualStemContext();
-              setSegments((prev) =>
-                prev.map((s) => {
-                  if (s.id !== id) return s;
-                  const buf = originalAudioBufferRef.current;
-                  let wa = s.waveformAnalysis;
-                  if (buf) {
-                    const m = analyzeAudioRange(buf, start, end, undefined, dualStem);
-                    wa = {
-                      ...wa,
-                      origSpeechStart: m.speechStart,
-                      origSpeechEnd: m.speechEnd,
-                      origSpeechDuration: m.speechDuration,
-                      origActiveSpeechDur: m.activeSpeechDur,
-                      origLeadingSilence: m.leadingSilence,
-                      origSilenceAfter: m.silenceAfter,
-                      origInternalPauses: m.internalPauses,
-                      origAvgRMS: m.avgRMS,
-                      usedUvrSubtraction: Boolean(dualStem),
-                    };
-                  }
-                  const updatedSeg: DubbingSegment = {
-                    ...s,
-                    startTime: start,
-                    endTime: end,
-                    waveformAnalysis: wa,
-                  };
-                  return computeSyncStatus(
-                    updatedSeg,
-                    settingsRef.current?.autoSyncEnabled !== false
-                  );
-                })
-              );
-            }}
+            onSegmentClick={setActiveSegmentId}
+            onSegmentRegionUpdate={handleSegmentRegionUpdate}
             onAudioBufferReady={runDeepWaveformAnalysis}
           />
         </div>
@@ -1656,165 +2045,22 @@ export default function Home() {
             activeSegmentId={activeSegmentId}
             showOriginal={showOriginal}
             settings={settings}
-            onTextChange={(id, text) => {
-              autoFitAttemptedRef.current.delete(id);
-              setSegments((prev) =>
-                prev.map((s) =>
-                  s.id === id
-                    ? {
-                        ...s,
-                        text,
-                        audioBuffer: undefined,
-                        audioDuration: undefined,
-                        freezeExtend: false,
-                        shortSpeedUp: false,
-                        syncStatus: "pending",
-                      }
-                    : s
-                )
-              );
-            }}
-            onVoiceChange={(id, voice) => {
-              autoFitAttemptedRef.current.delete(id);
-              setSegments((prev) =>
-                prev.map((s) =>
-                  s.id === id
-                    ? {
-                        ...s,
-                        voice,
-                        audioBuffer: undefined,
-                        audioDuration: undefined,
-                        freezeExtend: false,
-                        shortSpeedUp: false,
-                        syncStatus: "pending",
-                      }
-                    : s
-                )
-              );
-            }}
-            onSpeedChange={(id, speed) => {
-              autoFitAttemptedRef.current.delete(id);
-              setSegments((prev) =>
-                prev.map((s) =>
-                  s.id === id
-                    ? {
-                        ...s,
-                        speed,
-                        audioBuffer: undefined,
-                        audioDuration: undefined,
-                        freezeExtend: false,
-                        shortSpeedUp: false,
-                        syncStatus: "pending",
-                      }
-                    : s
-                )
-              );
-            }}
-            onStepsChange={(id, steps) =>
-              setSegments((prev) =>
-                prev.map((s) => (s.id === id ? { ...s, steps } : s))
-              )
-            }
-            onSelect={(id, selected) =>
-              setSegments((prev) =>
-                prev.map((s) => (s.id === id ? { ...s, selected } : s))
-              )
-            }
+            onTextChange={handleTextChange}
+            onVoiceChange={handleVoiceChange}
+            onSpeedChange={handleSpeedChange}
+            onStepsChange={handleStepsChange}
+            onSelect={handleSelectSegment}
             onPreviewSegment={handlePreviewSegment}
             onRegenerateSegment={generateTTS}
             onAutoFitSegment={handleAutoFitSegment}
-            onToggleFreezeExtend={(id) =>
-              setSegments((prev) =>
-                prev.map((s) =>
-                  s.id === id
-                    ? { ...s, freezeExtend: !s.freezeExtend, shortSpeedUp: false }
-                    : s
-                )
-              )
-            }
-            onToggleShortSpeedUp={(id) =>
-              setSegments((prev) =>
-                prev.map((s) =>
-                  s.id === id
-                    ? { ...s, shortSpeedUp: !s.shortSpeedUp, freezeExtend: false }
-                    : s
-                )
-              )
-            }
+            onToggleFreezeExtend={handleToggleFreezeExtend}
+            onToggleShortSpeedUp={handleToggleShortSpeedUp}
             onManualVideoSpeedChange={handleManualVideoSpeedChange}
-            onAddManualFreeze={(id, atTime, dur) =>
-              setSegments((prev) =>
-                prev.map((s) => {
-                  if (s.id !== id) return s;
-                  const existing = s.manualFreezes ?? [];
-                  return {
-                    ...s,
-                    manualFreezes: [
-                      ...existing,
-                      {
-                        id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                        atTime,
-                        duration: dur,
-                      },
-                    ],
-                  };
-                })
-              )
-            }
-            onRemoveManualFreeze={(id, freezeId) =>
-              setSegments((prev) =>
-                prev.map((s) =>
-                  s.id === id
-                    ? {
-                        ...s,
-                        manualFreezes: (s.manualFreezes ?? []).filter(
-                          (m) => m.id !== freezeId
-                        ),
-                      }
-                    : s
-                )
-              )
-            }
-            onSnapToOriginal={(id) => {
-              const dualStem = getDualStemContext();
-              setSegments((prev) =>
-                prev.map((s) => {
-                  if (s.id !== id || s.originalStartTime === undefined) return s;
-                  const newStart = s.originalStartTime;
-                  const newEnd = s.originalEndTime ?? s.endTime;
-                  const buf = originalAudioBufferRef.current;
-                  let wa = s.waveformAnalysis;
-                  if (buf) {
-                    const m = analyzeAudioRange(buf, newStart, newEnd, undefined, dualStem);
-                    wa = {
-                      ...wa,
-                      origSpeechStart: m.speechStart,
-                      origSpeechEnd: m.speechEnd,
-                      origSpeechDuration: m.speechDuration,
-                      origActiveSpeechDur: m.activeSpeechDur,
-                      origLeadingSilence: m.leadingSilence,
-                      origSilenceAfter: m.silenceAfter,
-                      origInternalPauses: m.internalPauses,
-                      origAvgRMS: m.avgRMS,
-                      usedUvrSubtraction: Boolean(dualStem),
-                    };
-                  }
-                  return computeSyncStatus(
-                    {
-                      ...s,
-                      startTime: newStart,
-                      endTime: newEnd,
-                      waveformAnalysis: wa,
-                    },
-                    settingsRef.current?.autoSyncEnabled !== false
-                  );
-                })
-              );
-            }}
-            onDeleteSegment={(id) =>
-              setSegments((prev) => prev.filter((s) => s.id !== id))
-            }
-            onToggleShowOriginalForSegment={() => setShowOriginal((p) => !p)}
+            onAddManualFreeze={handleAddManualFreeze}
+            onRemoveManualFreeze={handleRemoveManualFreeze}
+            onSnapToOriginal={handleSnapToOriginal}
+            onDeleteSegment={handleDeleteSegment}
+            onToggleShowOriginalForSegment={handleToggleShowOriginal}
             onPushLastSentenceNext={handlePushLastSentenceNext}
             onPullFirstSentenceNext={handlePullFirstSentenceNext}
             searchHighlightId={searchHighlightId}

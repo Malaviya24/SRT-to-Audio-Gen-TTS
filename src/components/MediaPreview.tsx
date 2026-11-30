@@ -79,6 +79,12 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
     const [isPlaying, setIsPlaying] = useState(false);
     const [displayTime, setDisplayTime] = useState(0);
     const [duration, setDuration] = useState(0);
+    const durationRef = useRef(duration);
+    durationRef.current = duration;
+    const progressFillRef = useRef<HTMLDivElement>(null);
+    const progressThumbRef = useRef<HTMLDivElement>(null);
+    const lastUiDisplaySyncMsRef = useRef(0);
+    const lastParentTimeSyncMsRef = useRef(0);
     const [isMuted, setIsMuted] = useState(false);
     const isMutedRef = useRef(isMuted);
     isMutedRef.current = isMuted;
@@ -454,8 +460,15 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
       const el = isVideo ? videoRef.current : audioRef.current;
       if (!el) return;
       lastEmittedTimeRef.current = el.currentTime;
-      setDisplayTime(el.currentTime);
-      onTimeUpdate(el.currentTime);
+      const nowMs = performance.now();
+      if (nowMs - lastUiDisplaySyncMsRef.current >= 90 || el.paused || el.ended) {
+        lastUiDisplaySyncMsRef.current = nowMs;
+        setDisplayTime(el.currentTime);
+      }
+      if (nowMs - lastParentTimeSyncMsRef.current >= 180 || el.paused || el.ended) {
+        lastParentTimeSyncMsRef.current = nowMs;
+        onTimeUpdate(el.currentTime);
+      }
     }, [isVideo, onTimeUpdate]);
 
     const handleDurationChange = useCallback(() => {
@@ -671,7 +684,21 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
         const prevTime = prevTickTimeRef.current;
         prevTickTimeRef.current = nowTime;
         lastEmittedTimeRef.current = nowTime;
-        setDisplayTime(nowTime);
+
+        const durNow = durationRef.current;
+        const pct = durNow > 0 ? Math.min(100, Math.max(0, (nowTime / durNow) * 100)) : 0;
+        if (progressFillRef.current) {
+          progressFillRef.current.style.width = `${pct}%`;
+        }
+        if (progressThumbRef.current) {
+          progressThumbRef.current.style.left = `${pct}%`;
+        }
+
+        const nowMs = performance.now();
+        if (nowMs - lastUiDisplaySyncMsRef.current >= 90) {
+          lastUiDisplaySyncMsRef.current = nowMs;
+          setDisplayTime(nowTime);
+        }
 
         if (isVideo && !isFreezeHoldRef.current && !el.paused) {
           const speedRanges = speedUpRangesRef.current;
@@ -872,6 +899,7 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
             onPointerCancel={handleProgressPointerUp}
           >
             <div
+              ref={progressFillRef}
               className="absolute left-0 top-0 h-full rounded-full transition-none pointer-events-none"
               style={{
                 width: `${progressPercent}%`,
@@ -879,6 +907,7 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
               }}
             />
             <div
+              ref={progressThumbRef}
               className="absolute w-3.5 h-3.5 group-hover:scale-125 rounded-full bg-white shadow-[0_1px_6px_rgba(0,0,0,0.6)] pointer-events-none -translate-x-1/2 transition-transform duration-150"
               style={{ left: `${progressPercent}%` }}
             />
@@ -951,8 +980,8 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
                     type="button"
                     onClick={() => onBgConfigChange({ enabled: !bgAudioConfig.enabled })}
                     className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border transition-all ${bgAudioConfig.enabled
-                        ? "bg-[#5E5CE6]/30 text-[#C4B5FD] border-[#818CF8]/60"
-                        : "bg-white/[0.04] text-[#8E95A5] border-white/[0.1]"
+                      ? "bg-[#5E5CE6]/30 text-[#C4B5FD] border-[#818CF8]/60"
+                      : "bg-white/[0.04] text-[#8E95A5] border-white/[0.1]"
                       }`}
                   >
                     <Music2 size={10} />
@@ -963,8 +992,8 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
                   </span>
                   <span
                     className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${bgAudioConfig.syncConfidence >= 0.55
-                        ? "bg-emerald-950/70 text-emerald-300 border border-emerald-600/40"
-                        : "bg-amber-950/70 text-amber-300 border border-amber-600/40"
+                      ? "bg-emerald-950/70 text-emerald-300 border border-emerald-600/40"
+                      : "bg-amber-950/70 text-amber-300 border border-amber-600/40"
                       }`}
                     title="Acoustic cross-correlation match confidence between UVR background & original media"
                   >

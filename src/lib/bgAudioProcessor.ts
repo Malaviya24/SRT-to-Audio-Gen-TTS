@@ -700,19 +700,19 @@ function renderPCMChunksToOutput(
     chunks.length > 0
       ? chunks
       : [
-          {
-            index: 0,
-            kind: "normal" as const,
-            sourceStart: 0,
-            sourceEnd: totalOutputDuration,
-            speedFactor: 1.0,
-            freezeDuration: 0,
-            targetFrames: Math.round(totalOutputDuration * 30),
-            realizedDuration: totalOutputDuration,
-            outputStart: 0,
-            outputEnd: totalOutputDuration,
-          },
-        ];
+        {
+          index: 0,
+          kind: "normal" as const,
+          sourceStart: 0,
+          sourceEnd: totalOutputDuration,
+          speedFactor: 1.0,
+          freezeDuration: 0,
+          targetFrames: Math.round(totalOutputDuration * 30),
+          realizedDuration: totalOutputDuration,
+          outputStart: 0,
+          outputEnd: totalOutputDuration,
+        },
+      ];
 
   for (let cIdx = 0; cIdx < activeChunks.length; cIdx++) {
     const ch = activeChunks[cIdx];
@@ -869,15 +869,15 @@ export function renderTimelineBackgroundTrack(
 
   const env = hasTtsAudio
     ? buildSpeechAutoDuckEnvelope(
-        segments,
-        chunks,
-        totalOutputDuration,
-        config.volume,
-        config.duckVolume,
-        hopSec
-      )
+      segments,
+      chunks,
+      totalOutputDuration,
+      config.volume,
+      config.duckVolume,
+      hopSec
+    )
     : origAudioForAutoDuck
-    ? buildAcousticDuckEnvelope(
+      ? buildAcousticDuckEnvelope(
         origAudioForAutoDuck,
         bgInput,
         config.syncOffsetSec,
@@ -886,7 +886,7 @@ export function renderTimelineBackgroundTrack(
         config.duckVolume,
         hopSec
       )
-    : new Float32Array(Math.max(1, Math.ceil(totalOutputDuration / hopSec))).fill(
+      : new Float32Array(Math.max(1, Math.ceil(totalOutputDuration / hopSec))).fill(
         config.volume
       );
 

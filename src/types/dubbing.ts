@@ -89,12 +89,48 @@ export interface TTSResponse {
   error?: string;
 }
 
+export type GpuComputeMode = "auto" | "high-performance" | "low-power" | "cpu";
+
+export interface GpuAdapterTelemetry {
+  preference: "high-performance" | "low-power";
+  name: string;
+  vendor: string;
+  architecture: string;
+  supportsFp16: boolean;
+  maxBufferSizeMB: number;
+  maxWorkgroupInvocations: number;
+  powerScore: number;
+  isDiscreteLikely: boolean;
+}
+
+export interface ElectronGpuDeviceInfo {
+  vendorId: number;
+  deviceId: number;
+  vendorName: string;
+  description: string;
+  active: boolean;
+}
+
+export interface SystemHardwareProfile {
+  cpuCores: number;
+  cpuModel?: string;
+  ramGB?: number;
+  hasSharedArrayBuffer: boolean;
+  gpus: GpuAdapterTelemetry[];
+  electronGpuDevices: ElectronGpuDeviceInfo[];
+  recommendedMode: GpuComputeMode;
+  activeBackendLabel: string;
+  isDualGpu: boolean;
+  requiresElectronRelaunch?: boolean;
+}
+
 export interface GlobalSettings {
   lang: string;
   voice: string;
   speed: number;
   steps: number;
   autoSyncEnabled?: boolean;
+  gpuMode?: GpuComputeMode;
 }
 
 export type ExportFormat = "wav" | "mp4" | "srt";

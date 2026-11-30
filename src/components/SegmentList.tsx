@@ -1,5 +1,5 @@
 "use client";
-import React, { useRef, useEffect, useCallback } from "react";
+import React, { useRef, useEffect, useCallback, useMemo } from "react";
 import { FileText } from "lucide-react";
 import {
   getFreezePoints,
@@ -107,13 +107,18 @@ export default function SegmentList({
     );
   }
 
-  const freezePoints = getFreezePoints(segments);
-  const speedUpRanges = getSpeedUpRanges(segments);
-  const hasEdits = freezePoints.length > 0 || speedUpRanges.length > 0;
-  const maxSegEnd = segments.reduce((m, s) => Math.max(m, s.endTime), 0);
-  const chunks = hasEdits
-    ? buildTimelineChunks(freezePoints, speedUpRanges, maxSegEnd)
-    : [];
+  const { freezePoints, speedUpRanges, hasEdits, chunks } = useMemo(() => {
+    const fps = getFreezePoints(segments);
+    const srs = getSpeedUpRanges(segments);
+    const edits = fps.length > 0 || srs.length > 0;
+    const maxSegEnd = segments.reduce((m, s) => Math.max(m, s.endTime), 0);
+    return {
+      freezePoints: fps,
+      speedUpRanges: srs,
+      hasEdits: edits,
+      chunks: edits ? buildTimelineChunks(fps, srs, maxSegEnd) : [],
+    };
+  }, [segments]);
 
   // ── segment list ─────────────────────────────────────────────────────────
   return (
@@ -127,6 +132,10 @@ export default function SegmentList({
           segment,
           segments[index + 1]
         );
+        const isPlayingThisRow =
+          segment.freezeExtend &&
+          currentTime >= segment.startTime &&
+          currentTime <= segment.endTime;
         return (
           <div key={segment.id} ref={setRowRef(segment.id)}>
             <SegmentRow
@@ -134,7 +143,9 @@ export default function SegmentList({
               index={index}
               freezeOffsetSeconds={freezeOffset}
               neededFreezeSeconds={neededFreezeSeconds}
-              currentTime={currentTime}
+              activePlaybackTime={
+                isPlayingThisRow ? Number(currentTime.toFixed(1)) : undefined
+              }
               isActive={
                 segment.id === activeSegmentId ||
                 segment.id === searchHighlightId

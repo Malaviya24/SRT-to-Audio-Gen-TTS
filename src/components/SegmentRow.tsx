@@ -139,7 +139,7 @@ interface SegmentRowProps {
   index: number;
   freezeOffsetSeconds?: number;
   neededFreezeSeconds?: number;
-  currentTime?: number;
+  activePlaybackTime?: number;
   isActive: boolean;
   showOriginal: boolean;
   globalVoice: string;
@@ -170,7 +170,7 @@ const SegmentRow = React.memo(function SegmentRow({
   index,
   freezeOffsetSeconds = 0,
   neededFreezeSeconds,
-  currentTime = 0,
+  activePlaybackTime,
   isActive,
   showOriginal,
   globalVoice,
@@ -530,8 +530,10 @@ const SegmentRow = React.memo(function SegmentRow({
           );
           const remainingAtEnd = Number(Math.max(0, totalNeeded - manualSum).toFixed(2));
           const playheadInSegment =
-            currentTime >= segment.startTime && currentTime <= segment.endTime
-              ? currentTime
+            activePlaybackTime !== undefined &&
+            activePlaybackTime >= segment.startTime &&
+            activePlaybackTime <= segment.endTime
+              ? activePlaybackTime
               : (segment.startTime + segment.endTime) / 2;
           const targetAtTime =
             manualAtOffset.trim() !== "" && Number.isFinite(Number(manualAtOffset))

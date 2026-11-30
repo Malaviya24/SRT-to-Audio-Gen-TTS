@@ -1,12 +1,18 @@
 /// <reference lib="webworker" />
 
 import { pipeline, env } from "@huggingface/transformers";
+import type { GpuComputeMode } from "@/types/dubbing";
+import { scoreGpuAdapter } from "@/lib/gpuProfiler";
 
 const MODEL_ID = "open-world-group/Supertonic-3-ONNX";
 const VOICES_BASE = `https://huggingface.co/${MODEL_ID}/resolve/main/voices`;
 
 interface InitMessage {
   type: "INIT";
+  payload?: {
+    gpuMode?: GpuComputeMode;
+    forceReload?: boolean;
+  };
 }
 
 interface SynthesizePayload {
@@ -159,60 +165,185 @@ function float32ToWavArrayBuffer(
   return buffer;
 }
 
-interface WebGPUCapabilities {
-  available: boolean;
-  supportsFp16: boolean;
+interface WorkerGPUAdapter {
+  features?: { has(feature: string): boolean };
+  limits?: {
+    maxBufferSize?: number;
+    maxComputeInvocationsPerWorkgroup?: number;
+    maxStorageBufferBindingSize?: number;
+  };
+  info?: {
+    vendor?: string;
+    architecture?: string;
+    device?: string;
+    description?: string;
+  };
+  requestDevice?: () => Promise<unknown>;
 }
 
-async function detectWebGPUCapabilities(): Promise<WebGPUCapabilities> {
+interface CandidateBackend {
+  device: "webgpu" | "wasm";
+  dtype: "fp16" | "fp32";
+  powerPreference?: "high-performance" | "low-power";
+  adapter?: WorkerGPUAdapter;
+  adapterName: string;
+}
+
+async function probeWorkerGpuAdapter(
+  pref: "high-performance" | "low-power"
+): Promise<{
+  adapter: WorkerGPUAdapter;
+  supportsFp16: boolean;
+  powerScore: number;
+  adapterName: string;
+} | null> {
   try {
     const nav = self.navigator as Navigator & {
       gpu?: {
-        requestAdapter(): Promise<{
-          features?: { has(feature: string): boolean };
-        } | null>;
+        requestAdapter(opts?: {
+          powerPreference?: "high-performance" | "low-power";
+        }): Promise<WorkerGPUAdapter | null>;
       };
     };
-    if (!nav?.gpu) return { available: false, supportsFp16: false };
-    const adapter = await nav.gpu.requestAdapter();
-    if (!adapter) return { available: false, supportsFp16: false };
+    if (!nav?.gpu) return null;
+    const adapter = await nav.gpu.requestAdapter({ powerPreference: pref });
+    if (!adapter) return null;
+    const info = adapter.info ?? {};
+    const limits = adapter.limits ?? {};
     const supportsFp16 = Boolean(adapter.features?.has?.("shader-f16"));
-    return { available: true, supportsFp16 };
+    const scored = scoreGpuAdapter({
+      preference: pref,
+      vendor: info.vendor,
+      architecture: info.architecture,
+      device: info.device,
+      description: info.description,
+      supportsFp16,
+      maxBufferSize: limits.maxBufferSize,
+      maxComputeInvocationsPerWorkgroup: limits.maxComputeInvocationsPerWorkgroup,
+      maxStorageBufferBindingSize: limits.maxStorageBufferBindingSize,
+    });
+    return {
+      adapter,
+      supportsFp16,
+      powerScore: scored.powerScore,
+      adapterName: scored.name,
+    };
   } catch {
-    return { available: false, supportsFp16: false };
+    return null;
   }
 }
 
-async function handleInit() {
-  if (ttsPipeline) {
+async function handleInit(requestedMode: GpuComputeMode = "auto", forceReload = false) {
+  if (ttsPipeline && !forceReload) {
     self.postMessage({ type: "INIT_DONE", payload: { cached: true } });
     return;
   }
   if (isInitializing) return;
   isInitializing = true;
 
+  if (ttsPipeline && forceReload) {
+    try {
+      const disposable = ttsPipeline as unknown as { dispose?: () => Promise<void> };
+      if (typeof disposable.dispose === "function") {
+        await disposable.dispose();
+      }
+    } catch {
+      // Ignore disposal cleanup errors
+    }
+    ttsPipeline = null;
+  }
+
   try {
     env.allowLocalModels = false;
     env.useBrowserCache = true;
 
-    const gpu = await detectWebGPUCapabilities();
-    const candidates: Array<{ device: "webgpu" | "wasm"; dtype: "fp16" | "fp32" }> = [];
-    if (gpu.available && gpu.supportsFp16) {
-      candidates.push({ device: "webgpu", dtype: "fp16" });
+    const candidates: CandidateBackend[] = [];
+
+    if (requestedMode === "auto") {
+      const [high, low] = await Promise.all([
+        probeWorkerGpuAdapter("high-performance"),
+        probeWorkerGpuAdapter("low-power"),
+      ]);
+      const found = [
+        high ? { ...high, pref: "high-performance" as const } : null,
+        low ? { ...low, pref: "low-power" as const } : null,
+      ]
+        .filter((x): x is NonNullable<typeof x> => x !== null)
+        .sort((a, b) => b.powerScore - a.powerScore);
+
+      for (const gpu of found) {
+        if (gpu.supportsFp16) {
+          candidates.push({
+            device: "webgpu",
+            dtype: "fp16",
+            powerPreference: gpu.pref,
+            adapter: gpu.adapter,
+            adapterName: gpu.adapterName,
+          });
+        }
+        candidates.push({
+          device: "webgpu",
+          dtype: "fp32",
+          powerPreference: gpu.pref,
+          adapter: gpu.adapter,
+          adapterName: gpu.adapterName,
+        });
+      }
+    } else if (requestedMode === "high-performance" || requestedMode === "low-power") {
+      const gpu = await probeWorkerGpuAdapter(requestedMode);
+      if (gpu) {
+        if (gpu.supportsFp16) {
+          candidates.push({
+            device: "webgpu",
+            dtype: "fp16",
+            powerPreference: requestedMode,
+            adapter: gpu.adapter,
+            adapterName: gpu.adapterName,
+          });
+        }
+        candidates.push({
+          device: "webgpu",
+          dtype: "fp32",
+          powerPreference: requestedMode,
+          adapter: gpu.adapter,
+          adapterName: gpu.adapterName,
+        });
+      }
     }
-    if (gpu.available) {
-      candidates.push({ device: "webgpu", dtype: "fp32" });
-    }
-    candidates.push({ device: "wasm", dtype: "fp32" });
+
+    const cpuThreads =
+      typeof SharedArrayBuffer !== "undefined"
+        ? Math.min(8, Math.max(2, self.navigator?.hardwareConcurrency || 4))
+        : 1;
+    candidates.push({
+      device: "wasm",
+      dtype: "fp32",
+      adapterName: `CPU (${cpuThreads} Threads)`,
+    });
+
+    const onnxEnv = (
+      env.backends as unknown as {
+        onnx?: {
+          wasm?: { numThreads?: number };
+          webgpu?: {
+            adapter?: unknown;
+            powerPreference?: "high-performance" | "low-power";
+          };
+        };
+      }
+    )?.onnx;
 
     let lastErr: unknown = null;
     for (let idx = 0; idx < candidates.length; idx++) {
-      const { device, dtype } = candidates[idx];
+      const cand = candidates[idx];
+      const { device, dtype } = cand;
 
-      if (device === "wasm" && typeof SharedArrayBuffer === "undefined") {
-        const onnxBackend = (env.backends as unknown as { onnx?: { wasm?: { numThreads?: number } } })?.onnx;
-        if (onnxBackend?.wasm) {
-          onnxBackend.wasm.numThreads = 1;
+      if (onnxEnv) {
+        if (device === "webgpu" && onnxEnv.webgpu) {
+          onnxEnv.webgpu.adapter = cand.adapter;
+          onnxEnv.webgpu.powerPreference = cand.powerPreference;
+        } else if (device === "wasm" && onnxEnv.wasm) {
+          onnxEnv.wasm.numThreads = cpuThreads;
         }
       }
 
@@ -225,7 +356,7 @@ async function handleInit() {
           remainingBytes: 0,
           speedBytesPerSec: 0,
           currentFile: "Preparing Supertonic 3...",
-          message: `Initializing Supertonic 3 (${device.toUpperCase()} · ${dtype})...`,
+          message: `Initializing Supertonic 3 (${cand.adapterName} · ${dtype.toUpperCase()})...`,
         },
       });
 
@@ -306,12 +437,18 @@ async function handleInit() {
         isInitializing = false;
         self.postMessage({
           type: "INIT_DONE",
-          payload: { device, dtype },
+          payload: {
+            device,
+            dtype,
+            gpuMode: requestedMode,
+            powerPreference: cand.powerPreference,
+            adapterName: cand.adapterName,
+          },
         });
         return;
       } catch (err) {
         lastErr = err;
-        console.warn(`[TTS] Init failed for ${device}/${dtype}, trying fallback:`, err);
+        console.warn(`[TTS] Init failed for ${cand.adapterName}/${dtype}, trying fallback:`, err);
       }
     }
 
@@ -378,7 +515,7 @@ self.onmessage = (event: MessageEvent<WorkerInMessage>) => {
   if (!data) return;
 
   if (data.type === "INIT") {
-    void handleInit();
+    void handleInit(data.payload?.gpuMode ?? "auto", Boolean(data.payload?.forceReload));
   } else if (data.type === "SYNTHESIZE") {
     void handleSynthesize(data.payload);
   }
