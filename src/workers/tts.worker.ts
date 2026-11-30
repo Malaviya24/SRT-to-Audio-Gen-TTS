@@ -297,12 +297,15 @@ async function handleInit(
         probeWorkerGpuAdapter("high-performance"),
         probeWorkerGpuAdapter("low-power"),
       ]);
-      const found = [
-        high ? { ...high, pref: "high-performance" as const } : null,
-        low ? { ...low, pref: "low-power" as const } : null,
-      ]
-        .filter((x): x is NonNullable<typeof x> => x !== null)
-        .sort((a, b) => b.powerScore - a.powerScore);
+      const found: Array<NonNullable<typeof high> & { pref: "high-performance" | "low-power" }> = [];
+      if (high) found.push({ ...high, pref: "high-performance" });
+      if (
+        low &&
+        (!high || low.adapterName !== high.adapterName || low.powerScore !== high.powerScore)
+      ) {
+        found.push({ ...low, pref: "low-power" });
+      }
+      found.sort((a, b) => b.powerScore - a.powerScore);
 
       for (const gpu of found) {
         if (gpu.supportsFp16) {

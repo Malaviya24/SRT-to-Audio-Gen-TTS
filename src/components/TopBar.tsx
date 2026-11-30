@@ -52,6 +52,29 @@ const STEPS_OPTIONS = [5, 7, 10, 12];
 const selectClass =
   "bg-white/[0.05] text-[#F5F5F7] border border-white/[0.09] rounded-lg px-2.5 py-1 text-xs focus:outline-none focus:border-[#0A84FF] cursor-pointer hover:bg-white/[0.08] hover:border-white/[0.16] transition-all";
 
+function UploadPill({
+  label,
+  onClick,
+}: {
+  label: string;
+  onClick: () => void;
+  accept?: string;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      className="apple-btn flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium
+                 text-[#B0B7C6] border border-white/[0.1]
+                 bg-white/[0.04] hover:bg-white/[0.09] hover:border-[#0A84FF]/60 hover:text-white
+                 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] whitespace-nowrap"
+      title={`Upload ${label}`}
+    >
+      <Upload size={12} className="text-[#0A84FF]" />
+      {label}
+    </button>
+  );
+}
+
 export default function TopBar({
   onMediaUpload,
   onTranslatedSRTUpload,
@@ -134,28 +157,6 @@ export default function TopBar({
     setExportOpen(false);
     onExport(format);
   };
-
-  /* ── Upload pill button ── */
-  const UploadPill = ({
-    label,
-    onClick,
-  }: {
-    label: string;
-    onClick: () => void;
-    accept?: string;
-  }) => (
-    <button
-      onClick={onClick}
-      className="apple-btn flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium
-                 text-[#B0B7C6] border border-white/[0.1]
-                 bg-white/[0.04] hover:bg-white/[0.09] hover:border-[#0A84FF]/60 hover:text-white
-                 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] whitespace-nowrap"
-      title={`Upload ${label}`}
-    >
-      <Upload size={12} className="text-[#0A84FF]" />
-      {label}
-    </button>
-  );
 
   return (
     <header

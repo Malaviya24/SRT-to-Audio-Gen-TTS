@@ -246,6 +246,13 @@ export async function probeSystemHardware(
           maxStorageBufferBindingSize: limits.maxStorageBufferBindingSize,
         });
 
+        const duplicate = gpus.find(
+          (g) => g.name === scored.name && g.supportsFp16 === supportsFp16
+        );
+        if (duplicate && pref === "low-power") {
+          continue;
+        }
+
         gpus.push({
           preference: pref,
           name: scored.name,

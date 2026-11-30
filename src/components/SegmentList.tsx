@@ -92,6 +92,28 @@ export default function SegmentList({
     el?.scrollIntoView({ behavior: "smooth", block: "center" });
   }, [searchHighlightId]);
 
+  // Always invoke hooks before any conditional returns
+  const { freezePoints, speedUpRanges, hasEdits, chunks } = useMemo(() => {
+    if (!segments || segments.length === 0) {
+      return {
+        freezePoints: [],
+        speedUpRanges: [],
+        hasEdits: false,
+        chunks: [],
+      };
+    }
+    const fps = getFreezePoints(segments);
+    const srs = getSpeedUpRanges(segments);
+    const edits = fps.length > 0 || srs.length > 0;
+    const maxSegEnd = segments.reduce((m, s) => Math.max(m, s.endTime), 0);
+    return {
+      freezePoints: fps,
+      speedUpRanges: srs,
+      hasEdits: edits,
+      chunks: edits ? buildTimelineChunks(fps, srs, maxSegEnd) : [],
+    };
+  }, [segments]);
+
   // ── empty state ──────────────────────────────────────────────────────────
   if (segments.length === 0) {
     return (
@@ -106,19 +128,6 @@ export default function SegmentList({
       </div>
     );
   }
-
-  const { freezePoints, speedUpRanges, hasEdits, chunks } = useMemo(() => {
-    const fps = getFreezePoints(segments);
-    const srs = getSpeedUpRanges(segments);
-    const edits = fps.length > 0 || srs.length > 0;
-    const maxSegEnd = segments.reduce((m, s) => Math.max(m, s.endTime), 0);
-    return {
-      freezePoints: fps,
-      speedUpRanges: srs,
-      hasEdits: edits,
-      chunks: edits ? buildTimelineChunks(fps, srs, maxSegEnd) : [],
-    };
-  }, [segments]);
 
   // ── segment list ─────────────────────────────────────────────────────────
   return (
