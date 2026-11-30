@@ -5,6 +5,10 @@ import type { DubbingSegment } from "@/types/dubbing";
 
 interface WaveformTimelineProps {
   mediaURL: string | null;
+  waveformPeaks?: number[][] | null;
+  waveformDuration?: number;
+  waveformAudioUrl?: string | null;
+  deferWebAudioLoad?: boolean;
   segments: DubbingSegment[];
   currentTime: number;
   onSeek: (time: number) => void;
@@ -21,6 +25,10 @@ function formatTime(seconds: number): string {
 
 export default function WaveformTimeline({
   mediaURL,
+  waveformPeaks = null,
+  waveformDuration = 0,
+  waveformAudioUrl = null,
+  deferWebAudioLoad = false,
   segments,
   currentTime,
   onSeek,
@@ -46,9 +54,12 @@ export default function WaveformTimeline({
   }, [currentTime, duration, isReady]);
 
   useEffect(() => {
-    if (!mediaURL || !waveformRef.current) return;
+    if (!mediaURL || !waveformRef.current || deferWebAudioLoad) return;
 
     let destroyed = false;
+    const usePrecomputedPeaks = Boolean(
+      waveformPeaks && waveformPeaks.length > 0 && waveformDuration > 0
+    );
 
     (async () => {
       const WaveSurfer = (await import("wavesurfer.js")).default;
@@ -71,8 +82,16 @@ export default function WaveformTimeline({
         barGap: 1,
         barRadius: 2,
         normalize: true,
-        sampleRate: 44100,
-        backend: "WebAudio",
+        ...(usePrecomputedPeaks
+          ? {
+              backend: "MediaElement" as const,
+              peaks: waveformPeaks!,
+              duration: waveformDuration,
+            }
+          : {
+              sampleRate: 44100,
+              backend: "WebAudio" as const,
+            }),
         plugins: [regionsPlugin],
       });
 
@@ -80,17 +99,19 @@ export default function WaveformTimeline({
 
       ws.on("ready", () => {
         if (destroyed) return;
-        const dur = ws.getDuration();
+        const dur = usePrecomputedPeaks && waveformDuration > 0 ? waveformDuration : ws.getDuration();
         setDuration(dur);
         setIsReady(true);
 
-        try {
-          const decoded = ws.getDecodedData?.();
-          if (decoded && onAudioBufferReady) {
-            onAudioBufferReady(decoded);
+        if (!usePrecomputedPeaks) {
+          try {
+            const decoded = ws.getDecodedData?.();
+            if (decoded && onAudioBufferReady) {
+              onAudioBufferReady(decoded);
+            }
+          } catch (e) {
+            console.warn("[WaveformTimeline] Could not extract decoded data:", e);
           }
-        } catch (e) {
-          console.warn("[WaveformTimeline] Could not extract decoded data:", e);
         }
 
         // Add regions for each segment
@@ -135,7 +156,11 @@ export default function WaveformTimeline({
         onSegmentRegionUpdate(segId, region.start, region.end);
       });
 
-      ws.load(mediaURL);
+      if (usePrecomputedPeaks) {
+        void ws.load(waveformAudioUrl || mediaURL, waveformPeaks!, waveformDuration);
+      } else {
+        void ws.load(mediaURL);
+      }
     })();
 
     return () => {
@@ -149,7 +174,7 @@ export default function WaveformTimeline({
       regionsPluginRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mediaURL]);
+  }, [mediaURL, deferWebAudioLoad, waveformPeaks, waveformDuration, waveformAudioUrl]);
 
   // Sync regions when segments change (e.g. SRT loaded after media, or syncStatus updated)
   useEffect(() => {

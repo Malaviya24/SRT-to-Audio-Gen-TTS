@@ -43,16 +43,18 @@ import {
 import { prepareExportTimelinePlan, stitchAudio } from "@/lib/audioStitcher";
 import { audioDspWorker } from "@/lib/dspWorkerClient";
 import { probeSystemHardware } from "@/lib/gpuProfiler";
-import { muxVideoWithAudio } from "@/lib/videoMuxer";
+import { muxAndExportVideo } from "@/lib/videoMuxer";
 
 // Types
 import type {
   DubbingSegment,
   GlobalSettings,
   ExportFormat,
+  ExportSpeedProfile,
   BackgroundAudioConfig,
   GpuComputeMode,
   SystemHardwareProfile,
+  VideoEncoderMode,
 } from "@/types/dubbing";
 
 export default function Home() {
@@ -102,6 +104,10 @@ export default function Home() {
   const [hardwareProfile, setHardwareProfile] = useState<SystemHardwareProfile | null>(null);
   const [activeTtsBackend, setActiveTtsBackend] = useState<string>("");
   const [isSwitchingGpu, setIsSwitchingGpu] = useState(false);
+  const [waveformPeaks, setWaveformPeaks] = useState<number[][] | null>(null);
+  const [waveformDuration, setWaveformDuration] = useState<number>(0);
+  const [waveformAudioUrl, setWaveformAudioUrl] = useState<string | null>(null);
+  const [isExtractingAudio, setIsExtractingAudio] = useState<boolean>(false);
   const [settings, setSettings] = useState<GlobalSettings>({
     lang: "hi",
     voice: "M2",
@@ -109,10 +115,15 @@ export default function Home() {
     steps: 5,
     autoSyncEnabled: true,
     gpuMode: "auto",
+    cpuThreads: 0,
+    videoEncoder: "auto",
+    exportQuality: "fast",
   });
 
   // ─── Refs ─────────────────────────────────────────────────────────────────
   const ttsWorkerRef = useRef<Worker | null>(null);
+  const mediaDiskPathRef = useRef<string>("");
+  const extractSeqRef = useRef<number>(0);
   const audioContextRef = useRef<AudioContext | null>(null);
   const scheduledSourcesRef = useRef<AudioBufferSourceNode[]>([]);
   const previewSourceRef = useRef<AudioBufferSourceNode | null>(null);
@@ -176,18 +187,39 @@ export default function Home() {
     source.start();
   }, []);
 
-  // Probe multi-GPU + CPU hardware & restore saved GPU mode on startup
+  // Probe multi-GPU + CPU hardware & restore saved PC specs on startup
   useEffect(() => {
     let savedMode: GpuComputeMode = "auto";
+    let savedThreads = 0;
+    let savedEncoder: VideoEncoderMode = "auto";
+    let savedQuality: ExportSpeedProfile = "fast";
     try {
-      const stored = window.localStorage.getItem("dubstudio_gpu_mode");
-      if (stored === "auto" || stored === "high-performance" || stored === "low-power" || stored === "cpu") {
-        savedMode = stored;
+      const storedMode = window.localStorage.getItem("dubstudio_gpu_mode");
+      if (storedMode === "auto" || storedMode === "high-performance" || storedMode === "low-power" || storedMode === "cpu") {
+        savedMode = storedMode;
+      }
+      const storedThreads = Number(window.localStorage.getItem("dubstudio_cpu_threads") || "0");
+      if (Number.isFinite(storedThreads) && storedThreads >= 0 && storedThreads <= 64) {
+        savedThreads = Math.floor(storedThreads);
+      }
+      const storedEnc = window.localStorage.getItem("dubstudio_video_encoder");
+      if (storedEnc === "auto" || storedEnc === "h264_nvenc" || storedEnc === "h264_amf" || storedEnc === "h264_qsv" || storedEnc === "libx264") {
+        savedEncoder = storedEnc;
+      }
+      const storedQual = window.localStorage.getItem("dubstudio_export_quality");
+      if (storedQual === "fast" || storedQual === "balanced" || storedQual === "quality") {
+        savedQuality = storedQual;
       }
     } catch {
       // Ignore storage access errors
     }
-    setSettings((prev) => ({ ...prev, gpuMode: savedMode }));
+    setSettings((prev) => ({
+      ...prev,
+      gpuMode: savedMode,
+      cpuThreads: savedThreads,
+      videoEncoder: savedEncoder,
+      exportQuality: savedQuality,
+    }));
     void probeSystemHardware(savedMode).then(setHardwareProfile);
   }, []);
 
@@ -539,8 +571,29 @@ export default function Home() {
       }
     };
 
-    // Check if Supertonic 3 is already cached in browser CacheStorage; do NOT auto-download if not cached
+    // Auto-load Supertonic 3 immediately if bundled locally offline OR cached in browser
     const checkCacheAndMaybeLoad = async () => {
+      try {
+        const localManifestRes = await fetch("/models/open-world-group/Supertonic-3-ONNX/manifest.json", {
+          method: "HEAD",
+          cache: "no-store",
+        });
+        if (localManifestRes.ok) {
+          setIsModelCached(true);
+          setStatusMessage("Loading offline Supertonic 3 from PC disk...");
+          worker.postMessage({
+            type: "INIT",
+            payload: {
+              gpuMode: settingsRef.current?.gpuMode ?? "auto",
+              cpuThreads: settingsRef.current?.cpuThreads ?? 0,
+            },
+          });
+          return;
+        }
+      } catch {
+        // Bundled local model not present; check browser cache next
+      }
+
       try {
         if ("caches" in window) {
           const cache = await caches.open("transformers-cache");
@@ -551,7 +604,13 @@ export default function Home() {
           if (hasCachedModel) {
             setIsModelCached(true);
             setStatusMessage("Loading cached Supertonic 3 from browser...");
-            worker.postMessage({ type: "INIT" });
+            worker.postMessage({
+              type: "INIT",
+              payload: {
+                gpuMode: settingsRef.current?.gpuMode ?? "auto",
+                cpuThreads: settingsRef.current?.cpuThreads ?? 0,
+              },
+            });
             return;
           }
         }
@@ -712,7 +771,10 @@ export default function Home() {
     });
     ttsWorkerRef.current.postMessage({
       type: "INIT",
-      payload: { gpuMode: settingsRef.current?.gpuMode ?? "auto" },
+      payload: {
+        gpuMode: settingsRef.current?.gpuMode ?? "auto",
+        cpuThreads: settingsRef.current?.cpuThreads ?? 0,
+      },
     });
   }, []);
 
@@ -748,7 +810,11 @@ export default function Home() {
       setStatusType("info");
       ttsWorkerRef.current.postMessage({
         type: "INIT",
-        payload: { gpuMode: mode, forceReload: true },
+        payload: {
+          gpuMode: mode,
+          cpuThreads: settingsRef.current?.cpuThreads ?? 0,
+          forceReload: true,
+        },
       });
     } else {
       setStatusMessage(
@@ -766,6 +832,67 @@ export default function Home() {
     }
   }, [modelReady]);
 
+  const handlePcSpecsChange = useCallback(
+    async (patch: {
+      cpuThreads?: number;
+      videoEncoder?: VideoEncoderMode;
+      exportQuality?: ExportSpeedProfile;
+    }) => {
+      setSettings((prev) => ({ ...prev, ...patch }));
+      try {
+        if (patch.cpuThreads !== undefined) {
+          window.localStorage.setItem("dubstudio_cpu_threads", String(patch.cpuThreads));
+        }
+        if (patch.videoEncoder !== undefined) {
+          window.localStorage.setItem("dubstudio_video_encoder", patch.videoEncoder);
+        }
+        if (patch.exportQuality !== undefined) {
+          window.localStorage.setItem("dubstudio_export_quality", patch.exportQuality);
+        }
+        const win = window as unknown as {
+          ElectronAPI?: { setPcSpecs?: (p: Record<string, unknown>) => Promise<unknown> };
+        };
+        await win.ElectronAPI?.setPcSpecs?.(patch);
+      } catch {
+        // Ignore storage errors
+      }
+
+      if (
+        patch.cpuThreads !== undefined &&
+        modelReady &&
+        ttsWorkerRef.current &&
+        !isProcessingQueueRef.current &&
+        (settingsRef.current?.gpuMode ?? "auto") === "cpu"
+      ) {
+        ttsWorkerRef.current.postMessage({
+          type: "INIT",
+          payload: {
+            gpuMode: "cpu",
+            cpuThreads: patch.cpuThreads,
+            forceReload: true,
+          },
+        });
+      }
+      setStatusMessage("Updated PC compute & video hardware preferences.");
+      setStatusType("info");
+    },
+    [modelReady]
+  );
+
+  const handleOpenModelsFolder = useCallback(() => {
+    const win = window as unknown as {
+      ElectronAPI?: { openModelsFolder?: () => Promise<string> };
+    };
+    void win.ElectronAPI?.openModelsFolder?.();
+  }, []);
+
+  const handleCancelExport = useCallback(() => {
+    const win = window as unknown as {
+      ElectronAPI?: { abortNativeExport?: () => Promise<boolean> };
+    };
+    void win.ElectronAPI?.abortNativeExport?.();
+  }, []);
+
   const handleRelaunchForGpu = useCallback(() => {
     const win = window as unknown as {
       ElectronAPI?: { relaunchApp?: () => void };
@@ -778,18 +905,82 @@ export default function Home() {
     (file: File) => {
       if (mediaURL) URL.revokeObjectURL(mediaURL);
       originalAudioBufferRef.current = null;
+      setWaveformPeaks(null);
+      setWaveformDuration(0);
+      setWaveformAudioUrl(null);
       void audioDspWorker.cacheMediaAudio(null).catch(() => {});
+
       const url = URL.createObjectURL(file);
       const isVid =
         file.type.startsWith("video/") ||
         /\.(mp4|m4v|mov|mkv|webm|avi|wmv|flv|mpeg|mpg)$/i.test(file.name);
+
+      const win = window as unknown as {
+        ElectronAPI?: {
+          getPathForFile?: (f: File) => string;
+          extractMediaAudio?: (opts: { inputPath: string; sampleRate?: number }) => Promise<{
+            ok: boolean;
+            wavUrl?: string;
+            duration?: number;
+            peaks?: number[][];
+          }>;
+        };
+      };
+      const diskPath = win.ElectronAPI?.getPathForFile?.(file) || "";
+      mediaDiskPathRef.current = diskPath;
+
       setMediaFile(file);
       setMediaURL(url);
       setIsVideo(isVid);
-      setStatusMessage(`Media loaded: ${file.name} · Analyzing audio waveform...`);
-      setStatusType("info");
+
+      const seq = ++extractSeqRef.current;
+      if (diskPath && win.ElectronAPI?.extractMediaAudio) {
+        setIsExtractingAudio(true);
+        setStatusMessage(`Media loaded: ${file.name} · Streaming native audio via FFmpeg...`);
+        setStatusType("info");
+
+        const targetSr = file.size <= 350 * 1024 * 1024 ? 44100 : 22050;
+        void (async () => {
+          try {
+            const res = await win.ElectronAPI!.extractMediaAudio!({
+              inputPath: diskPath,
+              sampleRate: targetSr,
+            });
+            if (extractSeqRef.current !== seq) return;
+            if (res?.ok && res.wavUrl && res.peaks && res.duration) {
+              setWaveformAudioUrl(res.wavUrl);
+              setWaveformPeaks(res.peaks);
+              setWaveformDuration(res.duration);
+              setDuration(res.duration);
+              setIsExtractingAudio(false);
+
+              const wavRes = await fetch(res.wavUrl);
+              if (wavRes.ok && extractSeqRef.current === seq) {
+                const wavArr = await wavRes.arrayBuffer();
+                const ctx = audioContextRef.current ?? new AudioContext();
+                audioContextRef.current = ctx;
+                const decoded = await ctx.decodeAudioData(wavArr);
+                if (extractSeqRef.current === seq) {
+                  runDeepWaveformAnalysis(decoded);
+                  setStatusMessage(`Ready: ${file.name} (${res.duration.toFixed(1)}s · Native Disk Stream)`);
+                }
+              }
+              return;
+            }
+          } catch {
+            // Fall back smoothly to standard WaveSurfer decode
+          }
+          if (extractSeqRef.current === seq) {
+            setIsExtractingAudio(false);
+          }
+        })();
+      } else {
+        setIsExtractingAudio(false);
+        setStatusMessage(`Media loaded: ${file.name} · Analyzing audio waveform...`);
+        setStatusType("info");
+      }
     },
-    [mediaURL]
+    [mediaURL, runDeepWaveformAnalysis]
   );
 
   const handleBackgroundAudioUpload = useCallback(
@@ -1480,17 +1671,30 @@ export default function Home() {
             : originalVolume;
         let fallbackFfmpegOrigMix = false;
 
+        const hasAnyTimelineEdits =
+          getFreezePoints(segments).length > 0 || getSpeedUpRanges(segments).length > 0;
         if ((!origBuf || origBuf.sampleRate < 44100) && mediaFile && effectiveOrigVol > 0.005) {
-          try {
-            setExportStage("Decoding full-bandwidth media audio...");
-            const ctx = audioContextRef.current ?? new AudioContext();
-            audioContextRef.current = ctx;
-            const mediaArr = await mediaFile.arrayBuffer();
-            origBuf = await ctx.decodeAudioData(mediaArr);
-            originalAudioBufferRef.current = origBuf;
-          } catch {
-            // If browser AudioContext cannot decode container audio codec directly, let FFmpeg mix [0:a]
-            fallbackFfmpegOrigMix = format === "mp4";
+          const useNativeStreamMix =
+            format === "mp4" &&
+            !hasAnyTimelineEdits &&
+            Boolean(mediaDiskPathRef.current) &&
+            Boolean(hardwareProfile?.nativeFfmpegAvailable) &&
+            mediaFile.size > 350 * 1024 * 1024;
+          if (useNativeStreamMix) {
+            // Avoid loading multi-GB MP4 into Chromium RAM; native FFmpeg mixes full-bandwidth [0:a] directly on disk
+            fallbackFfmpegOrigMix = true;
+          } else if (!origBuf || (!mediaDiskPathRef.current && origBuf.sampleRate < 44100)) {
+            try {
+              setExportStage("Decoding full-bandwidth media audio...");
+              const ctx = audioContextRef.current ?? new AudioContext();
+              audioContextRef.current = ctx;
+              const mediaArr = await mediaFile.arrayBuffer();
+              origBuf = await ctx.decodeAudioData(mediaArr);
+              originalAudioBufferRef.current = origBuf;
+            } catch {
+              // If browser AudioContext cannot decode container audio codec directly, let FFmpeg mix [0:a]
+              fallbackFfmpegOrigMix = format === "mp4";
+            }
           }
         }
 
@@ -1505,7 +1709,7 @@ export default function Home() {
             ? { buffer: bgAudioBufferRef.current, config: bgAudioConfig }
             : undefined;
         const origArg =
-          origBuf && effectiveOrigVol > 0.005
+          !fallbackFfmpegOrigMix && origBuf && effectiveOrigVol > 0.005
             ? { buffer: origBuf, volume: effectiveOrigVol }
             : undefined;
 
@@ -1554,7 +1758,15 @@ export default function Home() {
           await downloadBlob(blob, "dubbed_audio.wav", "audio/wav");
         } else if (format === "mp4" && mediaFile) {
           setExportProgress(12);
-          setExportStage("Initializing FFmpeg.wasm...");
+          const diskPath = mediaDiskPathRef.current;
+          const isNativeDesktopExport = Boolean(
+            diskPath && hardwareProfile?.nativeFfmpegAvailable
+          );
+          setExportStage(
+            isNativeDesktopExport
+              ? "Preparing native GPU/multi-core FFmpeg export..."
+              : "Initializing FFmpeg.wasm..."
+          );
           const freezePoints = getFreezePoints(segments);
           const speedUpRanges = getSpeedUpRanges(segments);
           const maxSegEnd = segments.reduce((m, s) => Math.max(m, s.endTime), 0);
@@ -1584,7 +1796,7 @@ export default function Home() {
               v.onerror = () => resolve({ width: 1280, height: 720 });
             });
           }
-          const blob = await muxVideoWithAudio(
+          const outcome = await muxAndExportVideo(
             mediaFile,
             wav,
             fallbackFfmpegOrigMix,
@@ -1597,9 +1809,31 @@ export default function Home() {
             },
             expectedOutDur,
             speedUpRanges,
-            effectiveDuration > 0 ? effectiveDuration : undefined
+            effectiveDuration > 0 ? effectiveDuration : undefined,
+            {
+              inputPath: diskPath || undefined,
+              videoEncoder: settingsRef.current?.videoEncoder ?? "auto",
+              gpuMode: settingsRef.current?.gpuMode ?? "auto",
+              exportQuality: settingsRef.current?.exportQuality ?? "fast",
+              cpuThreads: settingsRef.current?.cpuThreads ?? 0,
+              nativeFfmpegAvailable: Boolean(hardwareProfile?.nativeFfmpegAvailable),
+              defaultFilename: "dubbed_video.mp4",
+            }
           );
-          await downloadBlob(blob, "dubbed_video.mp4", "video/mp4");
+          if (outcome.canceled) {
+            setStatusMessage("Export cancelled.");
+            setStatusType("info");
+            return;
+          }
+          if (outcome.blob && !outcome.savedToDisk) {
+            await downloadBlob(outcome.blob, "dubbed_video.mp4", "video/mp4");
+          } else if (outcome.savedToDisk) {
+            setStatusMessage(
+              `Export saved natively via ${outcome.encoder || "FFmpeg"}!`
+            );
+            setStatusType("success");
+            return;
+          }
         }
         setStatusMessage("Export complete!");
         setStatusType("success");
@@ -1621,7 +1855,7 @@ export default function Home() {
         setExportStartedAtMs(null);
       }
     },
-    [segments, duration, mediaFile, mediaURL, originalVolume, bgAudioConfig]
+    [segments, duration, mediaFile, mediaURL, originalVolume, bgAudioConfig, hardwareProfile]
   );
 
   const handlePreviewSegment = useCallback(
@@ -1934,6 +2168,8 @@ export default function Home() {
         activeTtsBackend={activeTtsBackend}
         isSwitchingGpu={isSwitchingGpu}
         onGpuModeChange={handleGpuModeChange}
+        onPcSpecsChange={handlePcSpecsChange}
+        onOpenModelsFolder={handleOpenModelsFolder}
         onRelaunchForGpu={handleRelaunchForGpu}
       />
 
@@ -1969,6 +2205,10 @@ export default function Home() {
         <div className="px-3 sm:px-4 pt-3">
           <WaveformTimeline
             mediaURL={mediaURL}
+            waveformPeaks={waveformPeaks}
+            waveformDuration={waveformDuration}
+            waveformAudioUrl={waveformAudioUrl}
+            deferWebAudioLoad={isExtractingAudio}
             segments={segments}
             currentTime={currentTime}
             onSeek={setCurrentTime}
@@ -2104,6 +2344,11 @@ export default function Home() {
         progress={exportProgress}
         stage={exportStage}
         startedAtMs={exportStartedAtMs}
+        onCancel={
+          hardwareProfile?.nativeFfmpegAvailable && mediaDiskPathRef.current
+            ? handleCancelExport
+            : undefined
+        }
       />
     </div>
   );

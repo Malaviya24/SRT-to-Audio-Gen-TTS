@@ -22,10 +22,18 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Cache offline AI models & native FFmpeg
+        uses: actions/cache@v4
+        with:
+          path: |
+            native-bin/win32-x64
+            bundled-models
+          key: offline-runtime-v1-supertonic3-ffmpeg81
+
       - name: Install dependencies
         run: npm install --legacy-peer-deps
 
-      - name: Build static export & Package Windows Executable
+      - name: Stage offline binaries, build UI & package Windows Executable
         run: node scripts/build-windows.mjs
         env:
           ELECTRON_BUILD: "1"
@@ -58,16 +66,16 @@ jobs:
           name: DubStudio Windows PC App (Latest)
           overwrite_files: true
           body: |
-            ## DubStudio for Windows PC (64-bit)
+            ## DubStudio for Windows PC (100% Offline Desktop Edition · 64-bit)
 
-            - **DubStudio.Setup.*.exe**: Full Windows Installer with Desktop and Start Menu shortcuts.
-            - **DubStudio.*.exe (Portable)**: Standalone portable executable. Run directly without installation.
+            - **DubStudio.Setup.*.exe**: Full Windows Installer (includes bundled offline AI voice weights & native FFmpeg hardware encoders).
+            - **DubStudio.*.exe (Portable)**: Standalone executable.
 
-            Features:
-            - UVR No-Vocal background music & SFX timeline synchronization (WSOLA pitch-preserved + ambient Freeze sustain + acoustic auto-ducking)
-            - Dual-stem vocal subtraction & automatic TTS overrun speed-fit / Freeze+Zoom timeline engine
-            - Cross-segment Hindi script editor + edited `.srt` export
-            - Safe Windows desktop sandbox (loopback static runtime + WebGPU & SharedArrayBuffer + native Save dialogs)
+            Desktop Architecture Highlights:
+            - **100% Offline Runtime**: Supertonic-3 ONNX (FP16 & FP32 + all 10 voices) bundled inside installer — runs completely offline with zero Hugging Face / CDN requirement.
+            - **Native Hardware Video Engine**: Bundled Windows `ffmpeg.exe` streaming directly from disk (no 2 GB WASM crash) with automatic/manual **NVIDIA NVENC (`h264_nvenc`)**, **Intel QSV (`h264_qsv`)**, **AMD AMF (`h264_amf`)**, and **multi-core CPU (`libx264`)**.
+            - **Full PC Spec Control**: Live CPU thread slider, Dual-GPU auto power-score selector & manual switcher, video encoder & speed profile controls.
+            - **Zero-OOM Waveform & Crash Resilience**: Disk-streamed audio extraction (`MediaElement` peaks), WebGPU device-lost auto-recovery, ErrorBoundary, and isolated audio DSP workers.
           files: dist-electron/*.exe
           prerelease: false
         env:

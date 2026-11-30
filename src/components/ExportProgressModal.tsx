@@ -10,6 +10,7 @@ interface ExportProgressModalProps {
   progress: number; // 0-100
   stage: string;
   startedAtMs: number | null;
+  onCancel?: () => void;
 }
 
 function formatSec(totalSec: number): string {
@@ -25,6 +26,7 @@ export default function ExportProgressModal({
   progress,
   stage,
   startedAtMs,
+  onCancel,
 }: ExportProgressModalProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -115,6 +117,18 @@ export default function ExportProgressModal({
             </div>
           </div>
         </div>
+
+        {onCancel && (
+          <div className="mt-4 flex justify-end">
+            <button
+              type="button"
+              onClick={onCancel}
+              className="apple-btn px-3.5 py-1.5 rounded-lg text-xs font-medium bg-white/[0.06] hover:bg-red-500/20 text-[#9BA3B4] hover:text-red-300 border border-white/[0.09] hover:border-red-500/30 transition-all"
+            >
+              Cancel Export
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

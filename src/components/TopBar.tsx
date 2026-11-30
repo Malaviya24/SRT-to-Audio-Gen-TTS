@@ -1,11 +1,13 @@
 "use client";
 import React, { useRef, useState } from "react";
-import { Upload, Download, ChevronDown, Mic2, Volume2, Zap, Music2, X, FileText, Cpu, RotateCw } from "lucide-react";
+import { Upload, Download, ChevronDown, Mic2, Volume2, Zap, Music2, X, FileText, Cpu, RotateCw, FolderOpen, HardDrive, Film } from "lucide-react";
 import {
   GlobalSettings,
   ExportFormat,
+  ExportSpeedProfile,
   GpuComputeMode,
   SystemHardwareProfile,
+  VideoEncoderMode,
 } from "@/types/dubbing";
 
 interface TopBarProps {
@@ -27,6 +29,8 @@ interface TopBarProps {
   activeTtsBackend?: string;
   isSwitchingGpu?: boolean;
   onGpuModeChange?: (mode: GpuComputeMode) => void;
+  onPcSpecsChange?: (patch: { cpuThreads?: number; videoEncoder?: VideoEncoderMode; exportQuality?: ExportSpeedProfile }) => void;
+  onOpenModelsFolder?: () => void;
   onRelaunchForGpu?: () => void;
 }
 
@@ -67,6 +71,8 @@ export default function TopBar({
   activeTtsBackend,
   isSwitchingGpu = false,
   onGpuModeChange,
+  onPcSpecsChange,
+  onOpenModelsFolder,
   onRelaunchForGpu,
 }: TopBarProps) {
   const mediaInputRef = useRef<HTMLInputElement>(null);
@@ -364,34 +370,50 @@ export default function TopBar({
             })()}
 
             {gpuOpen && (
-              <div className="animate-apple-slide apple-modal absolute right-0 top-full mt-2 rounded-2xl z-50 w-[320px] p-3 space-y-2.5 text-xs">
+              <div className="animate-apple-slide apple-modal absolute right-0 top-full mt-2 rounded-2xl z-50 w-[356px] max-h-[82vh] overflow-y-auto p-3 space-y-2.5 text-xs">
                 <div className="flex items-center justify-between border-b border-white/[0.08] pb-2">
-                  <div>
+                  <div className="min-w-0">
                     <div className="font-semibold text-[#F5F5F7] flex items-center gap-1.5">
                       <Cpu size={13} className="text-[#818CF8]" />
-                      Compute &amp; Multi-GPU Engine
+                      PC Specs &amp; Compute Engine
                     </div>
-                    <div className="text-[10px] text-[#8E95A5]">
-                      {hardwareProfile?.cpuCores ?? "Multi"} CPU Threads · Isolated Audio DSP + FFmpeg Workers
+                    <div className="text-[10px] text-[#8E95A5] truncate" title={hardwareProfile?.cpuModel}>
+                      {hardwareProfile?.cpuModel || `${hardwareProfile?.cpuCores ?? "Multi"} CPU Threads`}
+                      {hardwareProfile?.ramGB ? ` · ${hardwareProfile.freeRamGB ?? hardwareProfile.ramGB}/${hardwareProfile.ramGB} GB RAM` : ""}
                     </div>
                   </div>
+                  {onOpenModelsFolder && (
+                    <button
+                      type="button"
+                      onClick={onOpenModelsFolder}
+                      className="shrink-0 flex items-center gap-1 px-2 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[10px] text-[#B0B7C6] hover:text-white border border-white/[0.08]"
+                      title="Open local offline AI models folder"
+                    >
+                      <FolderOpen size={11} />
+                      Models
+                    </button>
+                  )}
                 </div>
 
                 {/* Active Runtime Summary */}
                 <div className="rounded-xl bg-white/[0.04] border border-white/[0.07] px-2.5 py-2 space-y-1 text-[11px]">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[#8E95A5]">TTS Neural Model:</span>
-                    <span className="text-emerald-300 font-medium truncate max-w-[175px]" title={activeTtsBackend || hardwareProfile?.activeBackendLabel}>
+                    <span className="text-emerald-300 font-medium truncate max-w-[195px]" title={activeTtsBackend || hardwareProfile?.activeBackendLabel}>
                       {activeTtsBackend || hardwareProfile?.activeBackendLabel || "Initializing..."}
                     </span>
                   </div>
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[#8E95A5]">UVR Sync &amp; WAV Mix:</span>
-                    <span className="text-[#5AC8FA]">Background Audio Worker</span>
+                    <span className="text-[#8E95A5] flex items-center gap-1"><HardDrive size={10} />Offline Mode:</span>
+                    <span className={hardwareProfile?.offlineModelBundled ? "text-emerald-300 font-medium" : "text-cyan-300"}>
+                      {hardwareProfile?.offlineModelBundled ? "Bundled Offline Ready" : "Local Browser Cache"}
+                    </span>
                   </div>
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[#8E95A5]">Video Render:</span>
-                    <span className="text-[#C4B5FD]">FFmpeg Worker</span>
+                    <span className="text-[#8E95A5] flex items-center gap-1"><Film size={10} />Video Engine:</span>
+                    <span className={hardwareProfile?.nativeFfmpegAvailable ? "text-emerald-300 font-medium" : "text-[#C4B5FD]"}>
+                      {hardwareProfile?.nativeFfmpegAvailable ? "Native FFmpeg (Disk Stream)" : "FFmpeg WASM Worker"}
+                    </span>
                   </div>
                 </div>
 
@@ -401,7 +423,7 @@ export default function TopBar({
                     <div className="text-[10px] font-medium uppercase tracking-wider text-[#8E95A5]">
                       Detected GPUs (Power Comparison)
                     </div>
-                    <div className="space-y-1 max-h-32 overflow-y-auto">
+                    <div className="space-y-1 max-h-28 overflow-y-auto">
                       {hardwareProfile.gpus.map((g, idx) => (
                         <div
                           key={`${g.preference}-${idx}`}
@@ -447,10 +469,10 @@ export default function TopBar({
                   </div>
                 )}
 
-                {/* Manual / Auto Selector */}
+                {/* Manual / Auto GPU Selector */}
                 <div className="space-y-1">
                   <div className="text-[10px] font-medium uppercase tracking-wider text-[#8E95A5]">
-                    GPU Execution Mode
+                    AI TTS GPU Execution Mode
                   </div>
                   <div className="grid grid-cols-2 gap-1.5">
                     {(
@@ -482,6 +504,118 @@ export default function TopBar({
                     })}
                   </div>
                 </div>
+
+                {/* CPU Threads Spec Selector */}
+                {onPcSpecsChange && (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[10px] font-medium uppercase tracking-wider text-[#8E95A5]">
+                      <span>CPU Thread Allocation</span>
+                      <span className="mono text-[#5AC8FA]">
+                        {(settings.cpuThreads ?? 0) > 0
+                          ? `${settings.cpuThreads} / ${hardwareProfile?.cpuCores ?? "?"}`
+                          : `Auto (${hardwareProfile?.cpuCores ?? "Max"})`}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {Array.from(
+                        new Set([
+                          0,
+                          2,
+                          4,
+                          8,
+                          12,
+                          hardwareProfile?.cpuCores ?? 8,
+                        ])
+                      )
+                        .filter((t) => t === 0 || t <= (hardwareProfile?.cpuCores ?? 16))
+                        .sort((a, b) => a - b)
+                        .map((t) => {
+                          const active = (settings.cpuThreads ?? 0) === t;
+                          return (
+                            <button
+                              key={t}
+                              type="button"
+                              onClick={() => onPcSpecsChange({ cpuThreads: t })}
+                              className={`apple-btn px-2 py-1 rounded-md text-[10px] font-medium border transition-all ${
+                                active
+                                  ? "bg-[#0A84FF]/25 border-[#0A84FF] text-white"
+                                  : "bg-white/[0.04] border-white/[0.08] text-[#B0B7C6] hover:bg-white/[0.09]"
+                              }`}
+                            >
+                              {t === 0 ? "Auto" : t === hardwareProfile?.cpuCores ? `All (${t})` : `${t}T`}
+                            </button>
+                          );
+                        })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Native Hardware Video Encoder + Quality Profile */}
+                {onPcSpecsChange && hardwareProfile?.nativeFfmpegAvailable && (
+                  <div className="space-y-1.5 border-t border-white/[0.07] pt-2">
+                    <div className="text-[10px] font-medium uppercase tracking-wider text-[#8E95A5]">
+                      Native Video Export Encoder &amp; Speed
+                    </div>
+                    <div className="grid grid-cols-2 gap-1">
+                      {(
+                        [
+                          { id: "auto", label: "Auto Best GPU" },
+                          { id: "h264_nvenc", label: "NVIDIA NVENC" },
+                          { id: "h264_qsv", label: "Intel QSV" },
+                          { id: "h264_amf", label: "AMD AMF" },
+                          { id: "libx264", label: "CPU x264" },
+                        ] as const
+                      ).map((enc) => {
+                        const avail =
+                          enc.id === "auto" ||
+                          (hardwareProfile.availableVideoEncoders ?? ["libx264"]).includes(enc.id);
+                        const active = (settings.videoEncoder ?? "auto") === enc.id;
+                        return (
+                          <button
+                            key={enc.id}
+                            type="button"
+                            disabled={!avail}
+                            onClick={() => onPcSpecsChange({ videoEncoder: enc.id })}
+                            className={`apple-btn px-2 py-1 rounded-md text-[10px] font-medium border text-left transition-all ${
+                              !avail
+                                ? "opacity-30 cursor-not-allowed bg-white/[0.02] border-white/[0.04] text-[#8E95A5]"
+                                : active
+                                ? "bg-emerald-600/25 border-emerald-500 text-emerald-200"
+                                : "bg-white/[0.04] border-white/[0.08] text-[#B0B7C6] hover:bg-white/[0.09]"
+                            }`}
+                          >
+                            {enc.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                      {(
+                        [
+                          { id: "fast", label: "Fast" },
+                          { id: "balanced", label: "Balanced" },
+                          { id: "quality", label: "Quality" },
+                        ] as const
+                      ).map((q) => {
+                        const active = (settings.exportQuality ?? "fast") === q.id;
+                        return (
+                          <button
+                            key={q.id}
+                            type="button"
+                            onClick={() => onPcSpecsChange({ exportQuality: q.id })}
+                            className={`apple-btn px-2 py-1 rounded-md text-[10px] font-medium border text-center transition-all ${
+                              active
+                                ? "bg-[#5E5CE6]/30 border-[#5E5CE6] text-white"
+                                : "bg-white/[0.04] border-white/[0.08] text-[#B0B7C6] hover:bg-white/[0.09]"
+                            }`}
+                          >
+                            {q.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 {hardwareProfile?.requiresElectronRelaunch && onRelaunchForGpu && (
                   <button

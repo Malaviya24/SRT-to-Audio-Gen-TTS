@@ -10,6 +10,18 @@
     "electron/**/*",
     "package.json"
   ],
+  "extraResources": [
+    {
+      "from": "native-bin/win32-x64",
+      "to": "bin",
+      "filter": ["**/*"]
+    },
+    {
+      "from": "bundled-models",
+      "to": "models",
+      "filter": ["**/*"]
+    }
+  ],
   "win": {
     "target": [
       {

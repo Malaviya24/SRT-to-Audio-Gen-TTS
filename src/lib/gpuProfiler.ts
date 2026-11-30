@@ -3,6 +3,7 @@ import type {
   GpuAdapterTelemetry,
   GpuComputeMode,
   SystemHardwareProfile,
+  VideoEncoderMode,
 } from "@/types/dubbing";
 
 export interface RawAdapterDescriptor {
@@ -99,7 +100,46 @@ export function selectBestGpuPreference(
 }
 
 /**
- * Probe both WebGPU hardware adapters, CPU threads, and optional Electron DXGI GPU list.
+ * Clamp user-requested CPU thread count against physical hardware cores.
+ */
+export function resolveEffectiveCpuThreads(
+  requested: number | undefined,
+  cpuCores: number
+): number {
+  const maxCores = Math.max(1, Math.min(64, Math.floor(cpuCores || 4)));
+  if (!requested || requested <= 0) {
+    return maxCores;
+  }
+  return Math.max(1, Math.min(maxCores, Math.floor(requested)));
+}
+
+/**
+ * Pick the fastest working native video encoder based on detected hardware and user spec preference.
+ */
+export function selectBestVideoEncoder(
+  available: VideoEncoderMode[] | undefined,
+  preferred: VideoEncoderMode | undefined = "auto",
+  gpuMode: GpuComputeMode = "auto"
+): Exclude<VideoEncoderMode, "auto"> {
+  const list = Array.isArray(available) && available.length > 0 ? available : (["libx264"] as VideoEncoderMode[]);
+  if (preferred && preferred !== "auto" && list.includes(preferred)) {
+    return preferred;
+  }
+  if (gpuMode === "cpu") {
+    return "libx264";
+  }
+  const priority: Array<Exclude<VideoEncoderMode, "auto">> =
+    gpuMode === "low-power"
+      ? ["h264_qsv", "h264_amf", "h264_nvenc", "libx264"]
+      : ["h264_nvenc", "h264_qsv", "h264_amf", "libx264"];
+  for (const enc of priority) {
+    if (list.includes(enc)) return enc;
+  }
+  return "libx264";
+}
+
+/**
+ * Probe both WebGPU hardware adapters, CPU threads, and optional Electron DXGI GPU + FFmpeg encoders.
  */
 export async function probeSystemHardware(
   currentMode: GpuComputeMode = "auto"
@@ -110,6 +150,11 @@ export async function probeSystemHardware(
   let electronGpuDevices: ElectronGpuDeviceInfo[] = [];
   let cpuModel: string | undefined;
   let ramGB: number | undefined;
+  let freeRamGB: number | undefined;
+  let nativeFfmpegAvailable: boolean | undefined;
+  let availableVideoEncoders: VideoEncoderMode[] | undefined;
+  let offlineModelBundled: boolean | undefined;
+  let modelsFolderPath: string | undefined;
 
   try {
     const win = window as unknown as {
@@ -118,7 +163,12 @@ export async function probeSystemHardware(
           cpuCores?: number;
           cpuModel?: string;
           ramGB?: number;
+          freeRamGB?: number;
           gpuDevices?: ElectronGpuDeviceInfo[];
+          nativeFfmpegAvailable?: boolean;
+          availableVideoEncoders?: VideoEncoderMode[];
+          offlineModelBundled?: boolean;
+          modelsFolderPath?: string;
         }>;
       };
     };
@@ -126,6 +176,11 @@ export async function probeSystemHardware(
       const info = await win.ElectronAPI.getSystemHardware();
       cpuModel = info?.cpuModel;
       ramGB = info?.ramGB;
+      freeRamGB = info?.freeRamGB;
+      nativeFfmpegAvailable = info?.nativeFfmpegAvailable;
+      availableVideoEncoders = info?.availableVideoEncoders;
+      offlineModelBundled = info?.offlineModelBundled;
+      modelsFolderPath = info?.modelsFolderPath;
       if (Array.isArray(info?.gpuDevices)) {
         electronGpuDevices = info.gpuDevices;
       }
@@ -241,11 +296,16 @@ export async function probeSystemHardware(
     cpuCores,
     cpuModel,
     ramGB,
+    freeRamGB,
     hasSharedArrayBuffer,
     gpus: uniqueGpus,
     electronGpuDevices,
     recommendedMode,
     activeBackendLabel,
     isDualGpu,
+    nativeFfmpegAvailable,
+    availableVideoEncoders,
+    offlineModelBundled,
+    modelsFolderPath,
   };
 }

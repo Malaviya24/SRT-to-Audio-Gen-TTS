@@ -90,6 +90,8 @@ export interface TTSResponse {
 }
 
 export type GpuComputeMode = "auto" | "high-performance" | "low-power" | "cpu";
+export type VideoEncoderMode = "auto" | "h264_nvenc" | "h264_amf" | "h264_qsv" | "libx264";
+export type ExportSpeedProfile = "fast" | "balanced" | "quality";
 
 export interface GpuAdapterTelemetry {
   preference: "high-performance" | "low-power";
@@ -115,6 +117,7 @@ export interface SystemHardwareProfile {
   cpuCores: number;
   cpuModel?: string;
   ramGB?: number;
+  freeRamGB?: number;
   hasSharedArrayBuffer: boolean;
   gpus: GpuAdapterTelemetry[];
   electronGpuDevices: ElectronGpuDeviceInfo[];
@@ -122,6 +125,10 @@ export interface SystemHardwareProfile {
   activeBackendLabel: string;
   isDualGpu: boolean;
   requiresElectronRelaunch?: boolean;
+  nativeFfmpegAvailable?: boolean;
+  availableVideoEncoders?: VideoEncoderMode[];
+  offlineModelBundled?: boolean;
+  modelsFolderPath?: string;
 }
 
 export interface GlobalSettings {
@@ -131,6 +138,15 @@ export interface GlobalSettings {
   steps: number;
   autoSyncEnabled?: boolean;
   gpuMode?: GpuComputeMode;
+  cpuThreads?: number; // 0 or undefined = Auto (use all PC cores)
+  videoEncoder?: VideoEncoderMode;
+  exportQuality?: ExportSpeedProfile;
 }
 
 export type ExportFormat = "wav" | "mp4" | "srt";
+
+export interface NativeExportProgress {
+  percent: number;
+  stage: string;
+  encoder?: string;
+}

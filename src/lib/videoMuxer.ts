@@ -7,6 +7,12 @@ import {
   type SpeedUpRange,
   type TimelineChunk,
 } from "@/lib/syncEngine";
+import type {
+  ExportSpeedProfile,
+  GpuComputeMode,
+  NativeExportProgress,
+  VideoEncoderMode,
+} from "@/types/dubbing";
 
 let ffmpegInstance: FFmpeg | null = null;
 
@@ -66,6 +72,15 @@ export async function loadFFmpeg(): Promise<FFmpeg> {
     }
   }
 
+  const isElectron =
+    typeof window !== "undefined" &&
+    Boolean((window as unknown as { ElectronAPI?: { isElectron?: boolean } }).ElectronAPI?.isElectron);
+  if (isElectron) {
+    throw new Error(
+      "Offline desktop mode blocked remote CDN fallback; bundled FFmpeg runtime could not be loaded."
+    );
+  }
+
   console.warn("[FFmpeg] Local load failed, falling back to CDN:", lastErr);
   const cdnFFmpeg = new FFmpeg();
   const cdnCore = "https://unpkg.com/@ffmpeg/core@0.12.10/dist/umd";
@@ -78,7 +93,7 @@ export async function loadFFmpeg(): Promise<FFmpeg> {
   return cdnFFmpeg;
 }
 
-function buildChunkVideoFilter(
+export function buildChunkVideoFilter(
   ch: TimelineChunk,
   w: number,
   h: number,
@@ -405,4 +420,165 @@ export async function muxVideoWithAudio(
       } catch {}
     }
   }
+}
+
+export interface ChunkRenderSpec {
+  index: number;
+  kind: TimelineChunk["kind"];
+  sourceStart: number;
+  sourceEnd: number;
+  speedFactor: number;
+  realizedDuration: number;
+  targetFrames: number;
+  vf: string;
+}
+
+export function buildChunkRenderSpecs(
+  freezePoints: FreezePoint[],
+  speedUpRanges: SpeedUpRange[],
+  videoDimensions: { width: number; height: number },
+  expectedDurationSec?: number,
+  sourceDurationSec?: number
+): ChunkRenderSpec[] {
+  if (freezePoints.length === 0 && speedUpRanges.length === 0) {
+    return [];
+  }
+  const w = Math.max(2, Math.floor((videoDimensions.width || 1280) / 2) * 2);
+  const h = Math.max(2, Math.floor((videoDimensions.height || 720) / 2) * 2);
+  const fallbackSpan = Math.max(
+    sourceDurationSec || 0,
+    expectedDurationSec || 0,
+    ...freezePoints.map((fp) => fp.atTime + 0.5),
+    ...speedUpRanges.map((sr) => sr.endTime + 0.5),
+    1
+  );
+  const chunks = buildTimelineChunks(freezePoints, speedUpRanges, fallbackSpan);
+  const hasOpenTail = !sourceDurationSec || sourceDurationSec <= 0;
+
+  return chunks.map((ch, i) => {
+    const isLast = i === chunks.length - 1;
+    const isFinalOpenTail = isLast && ch.kind === "normal" && hasOpenTail;
+    return {
+      index: i,
+      kind: ch.kind,
+      sourceStart: ch.sourceStart,
+      sourceEnd: ch.sourceEnd,
+      speedFactor: ch.speedFactor,
+      realizedDuration: ch.realizedDuration,
+      targetFrames: ch.targetFrames,
+      vf: buildChunkVideoFilter(ch, w, h, isFinalOpenTail),
+    };
+  });
+}
+
+export interface DesktopExportConfig {
+  inputPath?: string;
+  videoEncoder?: VideoEncoderMode;
+  gpuMode?: GpuComputeMode;
+  exportQuality?: ExportSpeedProfile;
+  cpuThreads?: number;
+  nativeFfmpegAvailable?: boolean;
+  defaultFilename?: string;
+}
+
+export interface VideoExportOutcome {
+  canceled: boolean;
+  savedToDisk: boolean;
+  filePath?: string;
+  encoder?: string;
+  blob?: Blob;
+}
+
+/**
+ * Primary unified exporter: uses native disk-streamed GPU/multi-core ffmpeg.exe on
+ * Windows PC Electron (zero 2GB WASM crash limit) and falls back to FFmpeg.wasm in browsers.
+ */
+export async function muxAndExportVideo(
+  videoFile: File,
+  audioWav: ArrayBuffer,
+  mixOriginal: boolean,
+  originalVolume = 0.12,
+  freezePoints: FreezePoint[] = [],
+  videoDimensions: { width: number; height: number } = { width: 1280, height: 720 },
+  onProgress?: (percent: number, stage?: string) => void,
+  expectedDurationSec?: number,
+  speedUpRanges: SpeedUpRange[] = [],
+  sourceDurationSec?: number,
+  desktopConfig?: DesktopExportConfig
+): Promise<VideoExportOutcome> {
+  const win =
+    typeof window !== "undefined"
+      ? (window as unknown as {
+          ElectronAPI?: {
+            exportNativeMp4?: (payload: Record<string, unknown>) => Promise<{
+              ok: boolean;
+              canceled?: boolean;
+              filePath?: string;
+              encoder?: string;
+            }>;
+            onNativeExportProgress?: (cb: (p: NativeExportProgress) => void) => () => void;
+          };
+        })
+      : null;
+
+  if (
+    desktopConfig?.nativeFfmpegAvailable &&
+    desktopConfig?.inputPath &&
+    win?.ElectronAPI?.exportNativeMp4
+  ) {
+    const chunkSpecs = buildChunkRenderSpecs(
+      freezePoints,
+      speedUpRanges,
+      videoDimensions,
+      expectedDurationSec,
+      sourceDurationSec
+    );
+
+    const unsubscribe =
+      win.ElectronAPI.onNativeExportProgress?.((p) => {
+        onProgress?.(p.percent, p.stage);
+      }) ?? null;
+
+    try {
+      onProgress?.(10, "Preparing native desktop FFmpeg export...");
+      const res = await win.ElectronAPI.exportNativeMp4({
+        inputPath: desktopConfig.inputPath,
+        dubbedWavBytes: new Uint8Array(audioWav),
+        chunkSpecs,
+        mixOriginal,
+        originalVolume,
+        videoEncoder: desktopConfig.videoEncoder ?? "auto",
+        gpuMode: desktopConfig.gpuMode ?? "auto",
+        exportQuality: desktopConfig.exportQuality ?? "fast",
+        cpuThreads: desktopConfig.cpuThreads ?? 0,
+        expectedDurationSec: expectedDurationSec || 10,
+        defaultFilename: desktopConfig.defaultFilename ?? "dubbed_video.mp4",
+      });
+      if (res?.canceled) {
+        return { canceled: true, savedToDisk: false };
+      }
+      return {
+        canceled: false,
+        savedToDisk: true,
+        filePath: res?.filePath,
+        encoder: res?.encoder,
+      };
+    } finally {
+      unsubscribe?.();
+    }
+  }
+
+  const blob = await muxVideoWithAudio(
+    videoFile,
+    audioWav,
+    mixOriginal,
+    originalVolume,
+    freezePoints,
+    videoDimensions,
+    onProgress,
+    expectedDurationSec,
+    speedUpRanges,
+    sourceDurationSec
+  );
+  return { canceled: false, savedToDisk: false, blob };
 }
