@@ -11,8 +11,7 @@ import {
 let ffmpegInstance: FFmpeg | null = null;
 
 /**
- * Resolve /ffmpeg local asset base safely across Vercel HTTP/HTTPS, Capacitor (https://localhost),
- * and Windows Electron desktop (file://).
+ * Resolve /ffmpeg local asset base safely across Vercel HTTP/HTTPS and Windows Electron desktop (file://).
  */
 function resolveLocalFFmpegUrls(): Array<{ core: string; wasm: string }> {
   if (typeof window === "undefined") {

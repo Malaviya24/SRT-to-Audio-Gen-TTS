@@ -8,15 +8,12 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "build:android": "node scripts/build-android.mjs",
     "build:windows": "node scripts/build-windows.mjs",
     "start": "next start",
     "lint": "next lint",
     "postinstall": "node scripts/copy-ffmpeg.mjs"
   },
   "dependencies": {
-    "@capacitor/android": "^8.6.3",
-    "@capacitor/core": "^8.6.3",
     "@ffmpeg/core": "^0.12.10",
     "@ffmpeg/ffmpeg": "^0.12.15",
     "@ffmpeg/util": "^0.12.2",
@@ -38,7 +35,6 @@
     "wavesurfer.js": "^8.1.1"
   },
   "devDependencies": {
-    "@capacitor/cli": "^8.6.3",
     "electron": "^33.2.1",
     "electron-builder": "^25.1.8",
     "typescript": "^5.9.3"

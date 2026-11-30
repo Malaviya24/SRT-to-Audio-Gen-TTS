@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   build-windows:
@@ -31,6 +32,19 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Remove deprecated Android APK release and artifacts
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if (gh release view latest-apk 2>$null) {
+            gh release delete latest-apk --yes --cleanup-tag
+          }
+          $ids = gh api "repos/${{ github.repository }}/actions/artifacts?per_page=100" --jq '.artifacts[] | select(.name == "DubStudio-Android-APK") | .id'
+          foreach ($id in $ids) {
+            if ($id) { gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$id" }
+          }
+
       - name: Upload Windows Installers Artifact
         uses: actions/upload-artifact@v4
         with:
@@ -46,13 +60,14 @@ jobs:
           body: |
             ## DubStudio for Windows PC (64-bit)
 
-            - **DubStudio-Setup-*.exe**: Full Windows Installer with Desktop and Start Menu shortcuts.
-            - **DubStudio-*.exe (Portable)**: Standalone portable executable. Run directly without installation.
+            - **DubStudio.Setup.*.exe**: Full Windows Installer with Desktop and Start Menu shortcuts.
+            - **DubStudio.*.exe (Portable)**: Standalone portable executable. Run directly without installation.
 
             Features:
-            - Safe Windows desktop sandbox (context isolation + secure native save dialogs)
-            - Hardware-accelerated WebGPU & SharedArrayBuffer support
-            - Full offline AI dubbing studio
+            - UVR No-Vocal background music & SFX timeline synchronization (WSOLA pitch-preserved + ambient Freeze sustain + acoustic auto-ducking)
+            - Dual-stem vocal subtraction & automatic TTS overrun speed-fit / Freeze+Zoom timeline engine
+            - Cross-segment Hindi script editor + edited `.srt` export
+            - Safe Windows desktop sandbox (loopback static runtime + WebGPU & SharedArrayBuffer + native Save dialogs)
           files: dist-electron/*.exe
           prerelease: false
         env:

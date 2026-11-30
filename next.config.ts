@@ -1,6 +1,6 @@
 import type { NextConfig } from "next";
 
-const isStaticExport = process.env.CAPACITOR_BUILD === "1" || process.env.ELECTRON_BUILD === "1";
+const isStaticExport = process.env.ELECTRON_BUILD === "1";
 
 const nextConfig: NextConfig = {
   ...(isStaticExport

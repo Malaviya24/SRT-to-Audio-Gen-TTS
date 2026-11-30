@@ -1219,6 +1219,40 @@ export default function Home() {
 
   const handleExport = useCallback(
     async (format: ExportFormat) => {
+      const downloadBlob = async (blob: Blob, filename: string, mimeType: string) => {
+        const win = window as unknown as {
+          ElectronAPI?: {
+            saveFile: (opts: { filename: string; mimeType: string; base64Data: string }) => Promise<boolean>;
+          };
+        };
+
+        // Native Windows PC desktop save dialog
+        if (win.ElectronAPI?.saveFile) {
+          const b64 = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onloadend = () => {
+              const dataUrl = (reader.result as string) || "";
+              const base64 = dataUrl.split(",")[1] || "";
+              resolve(base64);
+            };
+            reader.onerror = reject;
+            reader.readAsDataURL(blob);
+          });
+          await win.ElectronAPI.saveFile({ filename, mimeType, base64Data: b64 });
+          return;
+        }
+
+        // Standard browser download
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 15000);
+      };
+
       if (format === "srt") {
         if (segments.length === 0) {
           setStatusMessage("No subtitle segments loaded to export as .srt");
@@ -1229,14 +1263,7 @@ export default function Home() {
         const blob = new Blob([srtContent], {
           type: "text/plain;charset=utf-8",
         });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = "edited_hindi_dubbing.srt";
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 10000);
+        await downloadBlob(blob, "edited_hindi_dubbing.srt", "text/plain;charset=utf-8");
         setStatusMessage("Exported edited script (.srt) successfully!");
         setStatusType("success");
         return;
@@ -1259,58 +1286,6 @@ export default function Home() {
       setExportStartedAtMs(Date.now());
       setStatusMessage("Exporting...");
       try {
-        const downloadBlob = async (blob: Blob, filename: string, mimeType: string) => {
-          const win = window as unknown as {
-            AndroidDownloader?: {
-              saveBase64File: (base64: string, name: string, mime: string) => void;
-            };
-            ElectronAPI?: {
-              saveFile: (opts: { filename: string; mimeType: string; base64Data: string }) => Promise<boolean>;
-            };
-          };
-
-          // Native Windows PC desktop save dialog
-          if (win.ElectronAPI?.saveFile) {
-            const b64 = await new Promise<string>((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onloadend = () => {
-                const dataUrl = (reader.result as string) || "";
-                const base64 = dataUrl.split(",")[1] || "";
-                resolve(base64);
-              };
-              reader.onerror = reject;
-              reader.readAsDataURL(blob);
-            });
-            await win.ElectronAPI.saveFile({ filename, mimeType, base64Data: b64 });
-            return;
-          }
-
-          // Android APK native downloads
-          if (win.AndroidDownloader) {
-            const b64 = await new Promise<string>((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onloadend = () => {
-                const dataUrl = (reader.result as string) || "";
-                const base64 = dataUrl.split(",")[1] || "";
-                resolve(base64);
-              };
-              reader.onerror = reject;
-              reader.readAsDataURL(blob);
-            });
-            win.AndroidDownloader.saveBase64File(b64, filename, mimeType);
-            return;
-          }
-
-          // Standard browser download
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement("a");
-          a.href = url;
-          a.download = filename;
-          document.body.appendChild(a);
-          a.click();
-          a.remove();
-          setTimeout(() => URL.revokeObjectURL(url), 15000);
-        };
 
         // Ensure original media audio is decoded if needed (e.g. pre-dubbed video + UVR BG mode)
         let origBuf = originalAudioBufferRef.current;
