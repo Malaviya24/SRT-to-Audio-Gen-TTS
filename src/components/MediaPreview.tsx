@@ -41,6 +41,7 @@ export interface MediaPreviewHandle {
   pause: () => void;
   getCurrentTime: () => number;
   previewSegment: (seg: DubbingSegment, overrideBuffer?: AudioBuffer) => void;
+  getVideoDimensions: () => { width: number; height: number } | null;
 }
 
 const formatTime = (seconds: number): string => {
@@ -354,6 +355,15 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
       getCurrentTime: () => {
         const el = isVideo ? videoRef.current : audioRef.current;
         return el?.currentTime ?? 0;
+      },
+      getVideoDimensions: () => {
+        if (isVideo && videoRef.current && videoRef.current.videoWidth > 0) {
+          return {
+            width: videoRef.current.videoWidth,
+            height: videoRef.current.videoHeight,
+          };
+        }
+        return null;
       },
       previewSegment: (seg: DubbingSegment, overrideBuffer?: AudioBuffer) => {
         const buf = overrideBuffer ?? seg.audioBuffer;

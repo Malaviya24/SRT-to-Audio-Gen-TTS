@@ -1780,8 +1780,9 @@ export default function Home() {
               ? timelineChunks[timelineChunks.length - 1].outputEnd
               : Math.max(1, effectiveDuration);
 
-          let dims = { width: 1280, height: 720 };
-          if ((freezePoints.length > 0 || speedUpRanges.length > 0) && mediaURL) {
+          const activeDims = mediaPreviewRef.current?.getVideoDimensions?.();
+          let dims = activeDims || { width: 1920, height: 1080 };
+          if (!activeDims && (freezePoints.length > 0 || speedUpRanges.length > 0) && mediaURL) {
             setStatusMessage(
               `Rendering MP4 (${freezePoints.length} freeze, ${speedUpRanges.length} speed-up across ${timelineChunks.length} frame-locked chunks)...`
             );
@@ -1790,10 +1791,10 @@ export default function Home() {
               v.src = mediaURL;
               v.onloadedmetadata = () =>
                 resolve({
-                  width: v.videoWidth || 1280,
-                  height: v.videoHeight || 720,
+                  width: v.videoWidth || 1920,
+                  height: v.videoHeight || 1080,
                 });
-              v.onerror = () => resolve({ width: 1280, height: 720 });
+              v.onerror = () => resolve({ width: 1920, height: 1080 });
             });
           }
           const outcome = await muxAndExportVideo(

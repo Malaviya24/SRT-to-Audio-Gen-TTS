@@ -485,23 +485,68 @@ function parseFfmpegTimeSec(line) {
 
 function buildEncoderArgs(encoder, quality, cpuThreads) {
   const q = ALLOWED_QUALITIES.has(quality) ? quality : "fast";
+
+  // Rate ceilings prevent massive file bloat (e.g. 800MB) while preserving crisp 1080p quality for YouTube
+  const rateLimit =
+    q === "quality"
+      ? ["-maxrate", "16M", "-bufsize", "32M"]
+      : q === "fast"
+      ? ["-maxrate", "8M", "-bufsize", "16M"]
+      : ["-maxrate", "12M", "-bufsize", "24M"];
+
   if (encoder === "h264_nvenc") {
-    const preset = q === "quality" ? "p6" : q === "balanced" ? "p4" : "p1";
-    const cq = q === "quality" ? "18" : q === "balanced" ? "20" : "23";
-    return ["-c:v", "h264_nvenc", "-preset", preset, "-rc", "vbr", "-cq", cq];
+    const preset = q === "quality" ? "p6" : q === "fast" ? "p4" : "p5";
+    const cq = q === "quality" ? "19" : q === "fast" ? "23" : "21";
+    return [
+      "-c:v", "h264_nvenc",
+      "-preset", preset,
+      "-profile:v", "high",
+      "-rc:v", "vbr",
+      "-cq:v", cq,
+      "-b:v", "0",
+      ...rateLimit,
+      "-spatial-aq", "1",
+      "-temporal-aq", "1",
+    ];
   }
   if (encoder === "h264_qsv") {
-    const preset = q === "quality" ? "medium" : q === "balanced" ? "faster" : "veryfast";
-    const gq = q === "quality" ? "19" : q === "balanced" ? "21" : "24";
-    return ["-c:v", "h264_qsv", "-preset", preset, "-global_quality", gq];
+    const preset = q === "quality" ? "medium" : q === "fast" ? "faster" : "medium";
+    const gq = q === "quality" ? "19" : q === "fast" ? "23" : "21";
+    return [
+      "-c:v", "h264_qsv",
+      "-preset", preset,
+      "-profile:v", "high",
+      "-global_quality", gq,
+      "-b:v", "0",
+      ...rateLimit,
+    ];
   }
   if (encoder === "h264_amf") {
-    const amfQ = q === "quality" ? "quality" : q === "balanced" ? "balanced" : "speed";
-    return ["-c:v", "h264_amf", "-quality", amfQ];
+    const amfQ = q === "quality" ? "quality" : "balanced";
+    const qp = q === "quality" ? "19" : q === "fast" ? "23" : "21";
+    return [
+      "-c:v", "h264_amf",
+      "-quality", amfQ,
+      "-profile:v", "high",
+      "-rc", "vbr_peak",
+      "-qp_i", qp,
+      "-qp_p", String(Number(qp) + 2),
+      ...rateLimit,
+    ];
   }
-  const x264Preset = q === "quality" ? "medium" : q === "balanced" ? "veryfast" : "ultrafast";
-  const crf = q === "quality" ? "18" : q === "balanced" ? "20" : "22";
-  const args = ["-c:v", "libx264", "-preset", x264Preset, "-crf", crf];
+
+  // libx264 (CPU):
+  // Use "faster" / "fast" / "medium" with CABAC, deblocking and B-frames enabled.
+  // Avoids the 5x file bloat and pixelated block artifacts of "ultrafast".
+  const x264Preset = q === "quality" ? "medium" : q === "fast" ? "faster" : "fast";
+  const crf = q === "quality" ? "18" : q === "fast" ? "22" : "20";
+  const args = [
+    "-c:v", "libx264",
+    "-preset", x264Preset,
+    "-profile:v", "high",
+    "-crf", crf,
+    ...rateLimit,
+  ];
   if (typeof cpuThreads === "number" && cpuThreads > 0) {
     args.push("-threads", String(cpuThreads));
   }

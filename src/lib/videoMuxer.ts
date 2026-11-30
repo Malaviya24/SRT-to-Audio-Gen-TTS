@@ -110,10 +110,10 @@ export function buildChunkVideoFilter(
     const padDurStr = (ch.freezeDuration + 0.15).toFixed(3);
     return (
       `fps=${fps},trim=start=${startStr}:end=${endStr},setpts=PTS-STARTPTS,` +
-      `scale=${w}:${h},setsar=1,tpad=stop_mode=clone:stop_duration=${padDurStr},` +
+      `scale=${w}:${h}:flags=lanczos,setsar=1,tpad=stop_mode=clone:stop_duration=${padDurStr},` +
       `crop=w='if(gte(t,${srcDurStr}),${w}/(1+0.08*min(1,(t-${srcDurStr})/${freezeDurStr})),${w})':` +
       `h='if(gte(t,${srcDurStr}),${h}/(1+0.08*min(1,(t-${srcDurStr})/${freezeDurStr})),${h})':` +
-      `x='(iw-ow)/2':y='(ih-oh)/2',scale=${w}:${h},setsar=1,trim=end_frame=${ch.targetFrames}`
+      `x='(iw-ow)/2':y='(ih-oh)/2',scale=${w}:${h}:flags=lanczos,setsar=1,trim=end_frame=${ch.targetFrames}`
     );
   }
 
@@ -121,17 +121,17 @@ export function buildChunkVideoFilter(
     return (
       `fps=${fps},trim=start=${startStr}:end=${endStr},` +
       `setpts=(PTS-STARTPTS)/${ch.speedFactor.toFixed(3)},fps=${fps},` +
-      `scale=${w}:${h},setsar=1,tpad=stop_mode=clone:stop_duration=0.15,trim=end_frame=${ch.targetFrames}`
+      `scale=${w}:${h}:flags=lanczos,setsar=1,tpad=stop_mode=clone:stop_duration=0.15,trim=end_frame=${ch.targetFrames}`
     );
   }
 
   if (isFinalOpenTail) {
-    return `fps=${fps},trim=start=${startStr},setpts=PTS-STARTPTS,scale=${w}:${h},setsar=1`;
+    return `fps=${fps},trim=start=${startStr},setpts=PTS-STARTPTS,scale=${w}:${h}:flags=lanczos,setsar=1`;
   }
 
   return (
     `fps=${fps},trim=start=${startStr}:end=${endStr},setpts=PTS-STARTPTS,` +
-    `scale=${w}:${h},setsar=1,tpad=stop_mode=clone:stop_duration=0.15,trim=end_frame=${ch.targetFrames}`
+    `scale=${w}:${h}:flags=lanczos,setsar=1,tpad=stop_mode=clone:stop_duration=0.15,trim=end_frame=${ch.targetFrames}`
   );
 }
 
@@ -264,9 +264,15 @@ export async function muxVideoWithAudio(
           "-c:v",
           "libx264",
           "-preset",
-          "ultrafast",
+          "faster",
+          "-profile:v",
+          "high",
           "-crf",
           "21",
+          "-maxrate",
+          "10M",
+          "-bufsize",
+          "20M",
           "-pix_fmt",
           "yuv420p",
           "-video_track_timescale",
