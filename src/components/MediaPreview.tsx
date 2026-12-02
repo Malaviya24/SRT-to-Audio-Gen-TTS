@@ -41,8 +41,12 @@ import {
 import {
   createDefaultTextOverlay,
   getOverlayScaleFactor,
+  hexToRgba,
+  resolveFontFamily,
+  resolveTextBgMode,
 } from "@/lib/textOverlayRenderer";
 import TextOverlayInspector from "@/components/TextOverlayInspector";
+import SourceCropModal from "@/components/SourceCropModal";
 import {
   getFreezePoints,
   getSpeedUpRanges,
@@ -157,7 +161,9 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
 
     // ── Social Framing, Crop/Zoom & Text Overlay Studio State ────────────────
     const [cropMode, setCropMode] = useState(false);
+    const [showSourceCropModal, setShowSourceCropModal] = useState(false);
     const [showTextEditor, setShowTextEditor] = useState(false);
+    const [cleanPreview, setCleanPreview] = useState(false);
     const [selectedOverlayId, setSelectedOverlayId] = useState<string | null>(null);
     const [showSafeZones, setShowSafeZones] = useState(false);
     const [sourceDims, setSourceDims] = useState<{ width: number; height: number } | null>(null);
@@ -174,6 +180,8 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
     const dragStateRef = useRef<
       | { kind: "crop"; startX: number; startY: number; startPanX: number; startPanY: number; moved: boolean }
       | { kind: "text"; id: string; startX: number; startY: number; startXPct: number; startYPct: number }
+      | { kind: "text-width"; id: string; edge: "left" | "right"; startX: number; startWidthPct: number }
+      | { kind: "text-scale"; id: string; startY: number; startFontPx: number }
       | null
     >(null);
 
@@ -194,8 +202,24 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
       if (!vid || !cvs || vid.readyState < 2) return;
       const ctx = cvs.getContext("2d");
       if (!ctx) return;
-      ctx.drawImage(vid, 0, 0, cvs.width, cvs.height);
-    }, [activeFraming.fitMode]);
+      ctx.drawImage(
+        vid,
+        framingGeo.scX,
+        framingGeo.scY,
+        framingGeo.scW,
+        framingGeo.scH,
+        0,
+        0,
+        cvs.width,
+        cvs.height
+      );
+    }, [
+      activeFraming.fitMode,
+      framingGeo.scX,
+      framingGeo.scY,
+      framingGeo.scW,
+      framingGeo.scH,
+    ]);
 
     useEffect(() => {
       setSourceDims(null);
@@ -965,6 +989,39 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
       [onTextOverlaysChange]
     );
 
+    const handleOverlayWidthPointerDown = useCallback(
+      (e: React.PointerEvent<HTMLDivElement>, ov: PreviewTextOverlay, edge: "left" | "right") => {
+        if (!onTextOverlaysChange) return;
+        e.stopPropagation();
+        e.preventDefault();
+        stageRef.current?.setPointerCapture?.(e.pointerId);
+        dragStateRef.current = {
+          kind: "text-width",
+          id: ov.id,
+          edge,
+          startX: e.clientX,
+          startWidthPct: ov.boxWidthPercent ?? 94,
+        };
+      },
+      [onTextOverlaysChange]
+    );
+
+    const handleOverlayScalePointerDown = useCallback(
+      (e: React.PointerEvent<HTMLDivElement>, ov: PreviewTextOverlay) => {
+        if (!onTextOverlaysChange) return;
+        e.stopPropagation();
+        e.preventDefault();
+        stageRef.current?.setPointerCapture?.(e.pointerId);
+        dragStateRef.current = {
+          kind: "text-scale",
+          id: ov.id,
+          startY: e.clientY,
+          startFontPx: ov.fontSizePx,
+        };
+      },
+      [onTextOverlaysChange]
+    );
+
     const handleStagePointerMove = useCallback(
       (e: React.PointerEvent<HTMLDivElement>) => {
         const drag = dragStateRef.current;
@@ -1013,6 +1070,23 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
               o.id === drag.id
                 ? { ...o, xPercent: Number(nx.toFixed(2)), yPercent: Number(ny.toFixed(2)) }
                 : o
+            )
+          );
+        } else if (drag.kind === "text-width" && onTextOverlaysChange) {
+          const sign = drag.edge === "right" ? 1 : -1;
+          const dxPct = ((e.clientX - drag.startX) / rect.width) * 100 * 2 * sign;
+          const nextW = clamp(Math.round(drag.startWidthPct + dxPct), 30, 100);
+          onTextOverlaysChange(
+            textOverlays.map((o) =>
+              o.id === drag.id ? { ...o, boxWidthPercent: nextW } : o
+            )
+          );
+        } else if (drag.kind === "text-scale" && onTextOverlaysChange) {
+          const dy = e.clientY - drag.startY;
+          const nextFont = clamp(Math.round(drag.startFontPx + dy * 0.45), 16, 150);
+          onTextOverlaysChange(
+            textOverlays.map((o) =>
+              o.id === drag.id ? { ...o, fontSizePx: nextFont } : o
             )
           );
         }
@@ -1086,7 +1160,7 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
                       type="button"
                       onClick={() => {
                         if (!onFramingChange) return;
-                        const dims = resolveTargetDimensions(pid, sourceDims);
+                        const dims = resolveTargetDimensions(pid, sourceDims, activeFraming.sourceCrop);
                         onFramingChange({
                           preset: pid,
                           targetWidth: dims.width,
@@ -1153,16 +1227,36 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
 
                 <button
                   type="button"
-                  onClick={() => setCropMode((c) => !c)}
+                  onClick={() => {
+                    const el = videoRef.current;
+                    if (el && !el.paused) el.pause();
+                    setShowSourceCropModal(true);
+                  }}
                   className={`apple-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-all ${
-                    cropMode
+                    framingGeo.isSourceCropped
                       ? "bg-amber-500/25 border-amber-400 text-amber-200"
                       : "bg-white/[0.04] border-white/[0.08] text-[#B0B7C6] hover:text-white"
                   }`}
-                  title="Enable drag-to-pan & scroll-to-zoom directly on video"
+                  title="Open 8-handle Source Crop Frame editor (cut black bars, watermarks, or custom aspect)"
                 >
                   <Crop size={11} />
-                  {cropMode ? "Pan Active" : "Crop / Pan"}
+                  {framingGeo.isSourceCropped
+                    ? `Cropped (${framingGeo.scW}×${framingGeo.scH})`
+                    : "Crop Source"}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setCropMode((c) => !c)}
+                  className={`apple-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-all ${
+                    cropMode
+                      ? "bg-[#5AC8FA]/25 border-[#5AC8FA] text-[#5AC8FA]"
+                      : "bg-white/[0.04] border-white/[0.08] text-[#B0B7C6] hover:text-white"
+                  }`}
+                  title="Enable drag-to-pan & scroll-to-zoom directly inside output frame"
+                >
+                  <ZoomIn size={11} />
+                  {cropMode ? "Pan Active" : "Pan Stage"}
                 </button>
 
                 {(activeFraming.zoom > 1.01 ||
@@ -1283,12 +1377,31 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
                       : "transform 0.25s cubic-bezier(0.22, 1, 0.36, 1)",
                   }}
                 >
-                  <video
-                    ref={videoRef}
-                    src={mediaURL}
-                    className="w-full h-full object-fill block"
-                    {...mediaEventProps}
-                  />
+                  <div className="relative w-full h-full overflow-hidden">
+                    <video
+                      ref={videoRef}
+                      src={mediaURL}
+                      className={
+                        framingGeo.isSourceCropped
+                          ? "block"
+                          : "w-full h-full object-fill block"
+                      }
+                      style={
+                        framingGeo.isSourceCropped
+                          ? {
+                              position: "absolute",
+                              width: `${(1 / framingGeo.sourceCropRect.w) * 100}%`,
+                              height: `${(1 / framingGeo.sourceCropRect.h) * 100}%`,
+                              left: `${-(framingGeo.sourceCropRect.x / framingGeo.sourceCropRect.w) * 100}%`,
+                              top: `${-(framingGeo.sourceCropRect.y / framingGeo.sourceCropRect.h) * 100}%`,
+                              maxWidth: "none",
+                              objectFit: "fill",
+                            }
+                          : undefined
+                      }
+                      {...mediaEventProps}
+                    />
+                  </div>
                 </div>
 
                 {/* Live Interactive Text Overlays */}
@@ -1303,11 +1416,28 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
                   const isSel = selectedOverlayId === ov.id && showTextEditor;
                   if (!inTimeWindow && !isSel) return null;
 
+                  const showEditChrome = isSel && !cleanPreview && !isPlaying;
                   const scaledFont = Math.max(8, ov.fontSizePx * overlayScale);
-                  const padX = scaledFont * 0.48;
-                  const padY = scaledFont * 0.28;
-                  const radius = scaledFont * 0.3;
+                  const bgMode = resolveTextBgMode(ov);
+                  const padX =
+                    bgMode === "none"
+                      ? scaledFont * 0.14
+                      : scaledFont * (ov.paddingXScale ?? 0.48);
+                  const padY =
+                    bgMode === "none"
+                      ? scaledFont * 0.08
+                      : scaledFont * (ov.paddingYScale ?? 0.24);
+                  const radiusScale =
+                    ov.borderRadiusScale ?? (bgMode === "banner" ? 0 : 0.28);
+                  const radiusPx =
+                    radiusScale >= 0.95 ? 9999 : scaledFont * radiusScale * 1.6;
+                  const boxWidthPct = Math.max(
+                    25,
+                    Math.min(100, ov.boxWidthPercent ?? 94)
+                  );
                   const strokeScaled = Math.max(0, ov.strokeWidth * overlayScale);
+                  const effectiveAlpha =
+                    bgMode === "none" ? 0 : Math.max(0.05, ov.backgroundOpacity);
 
                   return (
                     <div
@@ -1318,32 +1448,28 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
                         setSelectedOverlayId(ov.id);
                         setShowTextEditor(true);
                       }}
-                      className={`absolute z-20 cursor-move whitespace-pre-wrap break-words leading-[1.24] transition-shadow ${
-                        isSel
-                          ? "ring-2 ring-[#5AC8FA] ring-offset-1 ring-offset-black/40"
+                      className={`group absolute z-20 cursor-move whitespace-pre-wrap break-words ${
+                        showEditChrome
+                          ? "outline outline-1 outline-dashed outline-white/75"
                           : ""
-                      } ${!inTimeWindow && isSel ? "opacity-55 border border-dashed border-amber-300/70" : ""}`}
+                      } ${!inTimeWindow && isSel ? "opacity-55" : ""}`}
                       style={{
                         left: `${ov.xPercent}%`,
                         top: `${ov.yPercent}%`,
                         transform: "translate(-50%, -50%)",
-                        maxWidth: "90%",
+                        width: bgMode === "banner" ? `${boxWidthPct}%` : "max-content",
+                        maxWidth: `${boxWidthPct}%`,
                         fontSize: `${scaledFont}px`,
-                        fontFamily: ov.fontFamily,
+                        lineHeight: ov.lineHeight ?? 1.18,
+                        fontFamily: resolveFontFamily(ov),
                         fontWeight: ov.fontWeight,
                         textAlign: ov.textAlign,
                         color: ov.color,
                         padding: `${padY}px ${padX}px`,
-                        borderRadius: `${radius}px`,
+                        borderRadius: `${radiusPx}px`,
                         backgroundColor:
-                          ov.backgroundOpacity > 0.01
-                            ? (() => {
-                                const h = ov.backgroundColor.replace("#", "").padEnd(6, "0");
-                                const r = parseInt(h.slice(0, 2), 16) || 0;
-                                const g = parseInt(h.slice(2, 4), 16) || 0;
-                                const b = parseInt(h.slice(4, 6), 16) || 0;
-                                return `rgba(${r},${g},${b},${ov.backgroundOpacity})`;
-                              })()
+                          effectiveAlpha > 0.01
+                            ? hexToRgba(ov.backgroundColor, effectiveAlpha)
                             : "transparent",
                         WebkitTextStroke:
                           strokeScaled > 0
@@ -1351,12 +1477,37 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
                             : undefined,
                         paintOrder: "stroke fill",
                         textShadow: ov.shadow
-                          ? `0px ${Math.max(1, scaledFont * 0.06)}px ${Math.max(2, scaledFont * 0.16)}px rgba(0,0,0,0.75)`
+                          ? `0px ${Math.max(1, scaledFont * 0.06)}px ${Math.max(2, scaledFont * 0.18)}px rgba(0,0,0,0.8)`
                           : undefined,
                       }}
                       title="Drag to move · Click to edit"
                     >
                       {ov.text}
+
+                      {/* Minimal Editorial Resize Handles (Hidden during playback & Clean View) */}
+                      {showEditChrome && (
+                        <>
+                          <div
+                            onPointerDown={(e) =>
+                              handleOverlayWidthPointerDown(e, ov, "left")
+                            }
+                            className="absolute -left-1.5 top-1/2 -translate-y-1/2 w-1.5 h-5 rounded-full bg-white shadow border border-black/40 cursor-ew-resize"
+                            title="Drag to resize box width"
+                          />
+                          <div
+                            onPointerDown={(e) =>
+                              handleOverlayWidthPointerDown(e, ov, "right")
+                            }
+                            className="absolute -right-1.5 top-1/2 -translate-y-1/2 w-1.5 h-5 rounded-full bg-white shadow border border-black/40 cursor-ew-resize"
+                            title="Drag to resize box width"
+                          />
+                          <div
+                            onPointerDown={(e) => handleOverlayScalePointerDown(e, ov)}
+                            className="absolute -bottom-1.5 -right-1.5 w-3 h-3 rounded-full bg-white shadow border border-[#0A84FF] cursor-nwse-resize"
+                            title="Drag to scale text size"
+                          />
+                        </>
+                      )}
                     </div>
                   );
                 })}
@@ -1432,11 +1583,37 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
                 currentTime={hasTimelineTimeDiff ? currentExportTime : displayTime}
                 duration={hasTimelineTimeDiff ? exportedDuration : duration}
                 segments={segments}
+                cleanPreview={cleanPreview}
+                onToggleCleanPreview={() => setCleanPreview((c) => !c)}
                 onSelect={setSelectedOverlayId}
                 onChange={onTextOverlaysChange}
                 onClose={() => setShowTextEditor(false)}
               />
             )}
+
+            <SourceCropModal
+              isOpen={showSourceCropModal}
+              mediaURL={mediaURL}
+              sourceDims={sourceDims}
+              targetDims={{ width: framingGeo.dstW, height: framingGeo.dstH }}
+              initialCrop={activeFraming.sourceCrop}
+              initialAspectLock={activeFraming.cropAspectLock}
+              initialTime={displayTime}
+              onApply={(nextCrop, nextLock) => {
+                const dims = resolveTargetDimensions(
+                  activeFraming.preset,
+                  sourceDims,
+                  nextCrop
+                );
+                onFramingChange?.({
+                  sourceCrop: nextCrop,
+                  cropAspectLock: nextLock,
+                  targetWidth: dims.width,
+                  targetHeight: dims.height,
+                });
+              }}
+              onClose={() => setShowSourceCropModal(false)}
+            />
           </div>
         )}
 

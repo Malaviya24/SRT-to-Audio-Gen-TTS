@@ -161,6 +161,22 @@ export type ExportPlatformPreset =
 
 export type VideoFitMode = "crop-fill" | "fit-blur" | "fit-black";
 
+export type CropAspectLock =
+  | "free"
+  | "target"
+  | "16:9"
+  | "9:16"
+  | "1:1"
+  | "4:5"
+  | "4:3";
+
+export interface SourceCropRect {
+  x: number; // 0..1 normalized left edge
+  y: number; // 0..1 normalized top edge
+  w: number; // 0.05..1 normalized width
+  h: number; // 0.05..1 normalized height
+}
+
 export interface VideoFramingConfig {
   preset: ExportPlatformPreset;
   targetWidth: number;
@@ -170,7 +186,12 @@ export interface VideoFramingConfig {
   panX: number; // -1.0 to +1.0
   panY: number; // -1.0 to +1.0
   blurStrength?: number;
+  sourceCrop?: SourceCropRect;
+  cropAspectLock?: CropAspectLock;
 }
+
+export type TextBgMode = "none" | "pill" | "banner";
+export type TextFontPreset = "modern" | "impact" | "hindi" | "serif" | "mono";
 
 export interface PreviewTextOverlay {
   id: string;
@@ -179,9 +200,16 @@ export interface PreviewTextOverlay {
   yPercent: number; // 0..100 center anchor
   fontSizePx: number; // Relative to 1080p short edge
   fontFamily: string;
+  fontPreset?: TextFontPreset;
   color: string;
+  bgMode?: TextBgMode;
   backgroundColor: string;
   backgroundOpacity: number; // 0..1
+  boxWidthPercent?: number; // 30..100 (% of frame width)
+  borderRadiusScale?: number; // 0..1 (0 = sharp box/banner, 0.28 = soft, 1 = capsule)
+  paddingXScale?: number; // 0.1..1.2
+  paddingYScale?: number; // 0.05..0.8
+  lineHeight?: number; // 1.0..1.6
   strokeColor: string;
   strokeWidth: number;
   shadow: boolean;

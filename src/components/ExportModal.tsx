@@ -25,6 +25,7 @@ import type {
 import {
   PLATFORM_PRESETS,
   isFramingModified,
+  resolveSourceCropPixels,
   resolveTargetDimensions,
 } from "@/lib/videoFraming";
 
@@ -88,7 +89,12 @@ export default function ExportModal({
   if (!isOpen) return null;
 
   const activeSpec = PLATFORM_PRESETS[framing.preset] ?? PLATFORM_PRESETS.original;
-  const targetDims = resolveTargetDimensions(framing.preset, sourceDims);
+  const srcCropInfo = resolveSourceCropPixels(sourceDims, framing.sourceCrop);
+  const targetDims = resolveTargetDimensions(
+    framing.preset,
+    sourceDims,
+    framing.sourceCrop
+  );
   const visibleOverlays = textOverlays.filter(
     (o) => o.visible && o.text.trim().length > 0
   );
@@ -142,7 +148,7 @@ export default function ExportModal({
             {PRESET_ORDER.map((id) => {
               const spec = PLATFORM_PRESETS[id];
               const selected = framing.preset === id;
-              const dims = resolveTargetDimensions(id, sourceDims);
+              const dims = resolveTargetDimensions(id, sourceDims, framing.sourceCrop);
               return (
                 <button
                   key={id}
@@ -187,6 +193,9 @@ export default function ExportModal({
               2. Framing &amp; Aspect Fit Mode
             </span>
             <span className="mono text-[10px] text-[#8E95A5]">
+              {srcCropInfo.isSourceCropped
+                ? `Source Crop: ${srcCropInfo.scW}×${srcCropInfo.scH} · `
+                : ""}
               Zoom: {framing.zoom.toFixed(2)}× · Pan: ({framing.panX.toFixed(2)}, {framing.panY.toFixed(2)})
             </span>
           </div>

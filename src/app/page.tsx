@@ -1817,7 +1817,11 @@ export default function Home() {
 
           const activeFraming = videoFramingRef.current;
           const activeOverlays = textOverlaysRef.current;
-          const targetDims = resolveTargetDimensions(activeFraming.preset, dims);
+          const targetDims = resolveTargetDimensions(
+            activeFraming.preset,
+            dims,
+            activeFraming.sourceCrop
+          );
           const renderedOverlays =
             activeOverlays.length > 0
               ? await renderAllOverlaysToPng(

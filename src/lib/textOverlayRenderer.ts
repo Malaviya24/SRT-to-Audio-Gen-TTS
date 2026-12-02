@@ -1,7 +1,49 @@
-import type { PreviewTextOverlay, RenderedOverlayAsset } from "@/types/dubbing";
+import type {
+  PreviewTextOverlay,
+  RenderedOverlayAsset,
+  TextBgMode,
+  TextFontPreset,
+} from "@/types/dubbing";
 
-export const DEFAULT_TEXT_OVERLAY_FONT =
-  '"Segoe UI", "Noto Sans Devanagari", "Noto Sans", system-ui, -apple-system, sans-serif';
+export const TEXT_FONT_PRESETS: Record<
+  TextFontPreset,
+  { label: string; css: string }
+> = {
+  modern: {
+    label: "Modern Sans",
+    css: '"Segoe UI", "Noto Sans Devanagari", "Noto Sans", system-ui, -apple-system, sans-serif',
+  },
+  impact: {
+    label: "Bold Display",
+    css: '"Bahnschrift", "Impact", "Arial Black", "Noto Sans Devanagari", sans-serif',
+  },
+  hindi: {
+    label: "Devanagari Clean",
+    css: '"Nirmala UI", "Noto Sans Devanagari", "Kohinoor Devanagari", "Segoe UI", sans-serif',
+  },
+  serif: {
+    label: "Editorial Serif",
+    css: '"Georgia", "Times New Roman", "Noto Serif Devanagari", serif',
+  },
+  mono: {
+    label: "Mono Tech",
+    css: '"Cascadia Code", "Consolas", "Courier New", monospace',
+  },
+};
+
+export const DEFAULT_TEXT_OVERLAY_FONT = TEXT_FONT_PRESETS.modern.css;
+
+export function resolveTextBgMode(overlay: PreviewTextOverlay): TextBgMode {
+  if (overlay.bgMode) return overlay.bgMode;
+  return overlay.backgroundOpacity > 0.01 ? "pill" : "none";
+}
+
+export function resolveFontFamily(overlay: PreviewTextOverlay): string {
+  if (overlay.fontPreset && TEXT_FONT_PRESETS[overlay.fontPreset]) {
+    return TEXT_FONT_PRESETS[overlay.fontPreset].css;
+  }
+  return overlay.fontFamily || DEFAULT_TEXT_OVERLAY_FONT;
+}
 
 export function createDefaultTextOverlay(
   partial?: Partial<PreviewTextOverlay>
@@ -11,11 +53,18 @@ export function createDefaultTextOverlay(
     text: "Your Title Here",
     xPercent: 50,
     yPercent: 20,
-    fontSizePx: 54,
+    fontSizePx: 52,
     fontFamily: DEFAULT_TEXT_OVERLAY_FONT,
+    fontPreset: "modern",
     color: "#FFFFFF",
+    bgMode: "none",
     backgroundColor: "#000000",
-    backgroundOpacity: 0.65,
+    backgroundOpacity: 0,
+    boxWidthPercent: 94,
+    borderRadiusScale: 0.25,
+    paddingXScale: 0.48,
+    paddingYScale: 0.22,
+    lineHeight: 1.18,
     strokeColor: "#000000",
     strokeWidth: 4,
     shadow: true,
@@ -28,7 +77,7 @@ export function createDefaultTextOverlay(
   };
 }
 
-function hexToRgba(hex: string, alpha: number): string {
+export function hexToRgba(hex: string, alpha: number): string {
   const clean = hex.replace("#", "").trim();
   const full =
     clean.length === 3
@@ -58,6 +107,7 @@ export function getOverlayScaleFactor(
 /**
  * Renders a single PreviewTextOverlay to a tight transparent RGBA PNG
  * for Unicode/Hindi/Devanagari/Emoji-safe burning via FFmpeg `overlay`.
+ * Supports Transparent ("none"), Pill ("pill"), and Full-Width ("banner") modes cleanly.
  */
 export async function renderTextOverlayToPng(
   overlay: PreviewTextOverlay,
@@ -70,12 +120,30 @@ export async function renderTextOverlayToPng(
 
   const scale = getOverlayScaleFactor(targetWidth, targetHeight);
   const fontSize = Math.max(12, Math.round(overlay.fontSizePx * scale));
-  const lineHeight = Math.round(fontSize * 1.24);
+  const lineRatio = overlay.lineHeight ?? 1.18;
+  const lineHeight = Math.round(fontSize * lineRatio);
   const strokePx = Math.max(0, overlay.strokeWidth * scale);
-  const padX = Math.round(fontSize * 0.48);
-  const padY = Math.round(fontSize * 0.28);
-  const borderRadius = Math.round(fontSize * 0.3);
-  const margin = Math.ceil(strokePx * 2 + (overlay.shadow ? fontSize * 0.35 : 0) + 12);
+  const bgMode = resolveTextBgMode(overlay);
+  const padX =
+    bgMode === "none"
+      ? Math.round(fontSize * 0.14)
+      : Math.round(fontSize * (overlay.paddingXScale ?? 0.48));
+  const padY =
+    bgMode === "none"
+      ? Math.round(fontSize * 0.08)
+      : Math.round(fontSize * (overlay.paddingYScale ?? 0.24));
+
+  const radiusScale =
+    overlay.borderRadiusScale ?? (bgMode === "banner" ? 0 : 0.28);
+  const borderRadius =
+    radiusScale >= 0.95 ? 9999 : Math.round(fontSize * radiusScale * 1.6);
+
+  const margin = Math.ceil(
+    strokePx * 2 + (overlay.shadow ? fontSize * 0.35 : 0) + 12
+  );
+
+  const boxWidthPct = Math.max(25, Math.min(100, overlay.boxWidthPercent ?? 94));
+  const targetBoxOuterW = Math.round((boxWidthPct / 100) * targetWidth);
 
   const lines = overlay.text.replace(/\r\n/g, "\n").split("\n");
 
@@ -83,10 +151,11 @@ export async function renderTextOverlayToPng(
   const mCtx = measureCanvas.getContext("2d");
   if (!mCtx) return null;
 
-  const fontSpec = `${overlay.fontWeight} ${fontSize}px ${overlay.fontFamily || DEFAULT_TEXT_OVERLAY_FONT}`;
+  const fontFam = resolveFontFamily(overlay);
+  const fontSpec = `${overlay.fontWeight} ${fontSize}px ${fontFam}`;
   mCtx.font = fontSpec;
 
-  const maxAllowedTextWidth = Math.max(100, Math.round(targetWidth * 0.9 - padX * 2 - margin * 2));
+  const maxAllowedTextWidth = Math.max(80, targetBoxOuterW - padX * 2);
   const wrappedLines: string[] = [];
 
   for (const rawLine of lines) {
@@ -116,7 +185,10 @@ export async function renderTextOverlayToPng(
     if (w > maxLineW) maxLineW = w;
   }
 
-  const contentW = Math.ceil(maxLineW) + padX * 2;
+  const contentW =
+    bgMode === "banner"
+      ? Math.max(2, targetBoxOuterW)
+      : Math.max(2, Math.min(targetBoxOuterW, Math.ceil(maxLineW) + padX * 2));
   const contentH = wrappedLines.length * lineHeight + padY * 2;
   const boxW = Math.max(2, Math.min(targetWidth * 2, contentW + margin * 2));
   const boxH = Math.max(2, Math.min(targetHeight * 2, contentH + margin * 2));
@@ -129,10 +201,12 @@ export async function renderTextOverlayToPng(
 
   ctx.clearRect(0, 0, boxW, boxH);
 
-  // Optional rounded pill background behind text
-  if (overlay.backgroundOpacity > 0.01) {
+  // Draw backdrop ONLY when bgMode !== "none" and opacity > 0
+  const effectiveAlpha =
+    bgMode === "none" ? 0 : Math.max(0.05, overlay.backgroundOpacity);
+  if (effectiveAlpha > 0.01) {
     ctx.save();
-    ctx.fillStyle = hexToRgba(overlay.backgroundColor, overlay.backgroundOpacity);
+    ctx.fillStyle = hexToRgba(overlay.backgroundColor, effectiveAlpha);
     const rx = margin;
     const ry = margin;
     const rw = contentW;
@@ -153,8 +227,8 @@ export async function renderTextOverlayToPng(
   ctx.textBaseline = "middle";
 
   if (overlay.shadow) {
-    ctx.shadowColor = "rgba(0, 0, 0, 0.75)";
-    ctx.shadowBlur = Math.max(2, Math.round(fontSize * 0.16));
+    ctx.shadowColor = "rgba(0, 0, 0, 0.8)";
+    ctx.shadowBlur = Math.max(2, Math.round(fontSize * 0.18));
     ctx.shadowOffsetX = 0;
     ctx.shadowOffsetY = Math.max(1, Math.round(fontSize * 0.06));
   }
