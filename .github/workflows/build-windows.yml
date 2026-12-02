@@ -17,6 +17,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Read app version
+        id: meta
+        run: |
+          $pkg = Get-Content package.json -Raw | ConvertFrom-Json
+          echo "version=$($pkg.version)" >> $env:GITHUB_OUTPUT
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -53,6 +59,19 @@ jobs:
             if ($id) { gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$id" }
           }
 
+      - name: Prune older .exe assets from latest-windows release
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $assets = gh api "repos/${{ github.repository }}/releases/tags/latest-windows" --jq '.assets[].name' 2>$null
+          foreach ($name in $assets) {
+            if ($name) {
+              Write-Host "Deleting previous release asset: $name"
+              gh release delete-asset latest-windows "$name" --yes
+            }
+          }
+
       - name: Upload Windows Installers Artifact
         uses: actions/upload-artifact@v4
         with:
@@ -63,19 +82,23 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-windows
-          name: DubStudio Windows PC App (Latest)
+          name: "DubStudio v${{ steps.meta.outputs.version }} (Windows PC Offline Edition)"
           overwrite_files: true
+          make_latest: true
           body: |
-            ## DubStudio for Windows PC (100% Offline Desktop Edition · 64-bit)
+            ## DubStudio v${{ steps.meta.outputs.version }} — Windows PC (100% Offline Desktop Edition · 64-bit)
 
-            - **DubStudio.Setup.*.exe**: Full Windows Installer (includes bundled offline AI voice weights & native FFmpeg hardware encoders).
-            - **DubStudio.*.exe (Portable)**: Standalone executable.
+            ### ⬇️ Recommended Download (Single Click)
+            - **[Download Windows Installer — `DubStudio.Setup.${{ steps.meta.outputs.version }}.exe`](https://github.com/${{ github.repository }}/releases/download/latest-windows/DubStudio.Setup.${{ steps.meta.outputs.version }}.exe)** *(Recommended: full desktop install + shortcuts)*
+            - **[Download Portable EXE — `DubStudio.${{ steps.meta.outputs.version }}.exe`](https://github.com/${{ github.repository }}/releases/download/latest-windows/DubStudio.${{ steps.meta.outputs.version }}.exe)** *(Optional: standalone single-file run without installing)*
 
-            Desktop Architecture Highlights:
+            ---
+
+            ### ✨ Highlights
             - **100% Offline Runtime**: Supertonic-3 ONNX (FP16 & FP32 + all 10 voices) bundled inside installer — runs completely offline with zero Hugging Face / CDN requirement.
-            - **Native Hardware Video Engine**: Bundled Windows `ffmpeg.exe` streaming directly from disk (no 2 GB WASM crash) with automatic/manual **NVIDIA NVENC (`h264_nvenc`)**, **Intel QSV (`h264_qsv`)**, **AMD AMF (`h264_amf`)**, and **multi-core CPU (`libx264`)**.
+            - **Social Video Export + Crop/Text Studio**: Presets for YouTube (16:9 / 4K), YouTube Shorts (9:16), Instagram Reels (9:16), 8-handle Source Crop Frame editor, pan/zoom/blur-bg, and transparent/banner/pill Unicode text overlays.
+            - **Native Hardware Video Engine**: Bundled Windows `ffmpeg.exe` streaming directly from disk with automatic/manual **NVIDIA NVENC (`h264_nvenc`)**, **Intel QSV (`h264_qsv`)**, **AMD AMF (`h264_amf`)**, and **multi-core CPU (`libx264`)**.
             - **Full PC Spec Control**: Live CPU thread slider, Dual-GPU auto power-score selector & manual switcher, video encoder & speed profile controls.
-            - **Zero-OOM Waveform & Crash Resilience**: Disk-streamed audio extraction (`MediaElement` peaks), WebGPU device-lost auto-recovery, ErrorBoundary, and isolated audio DSP workers.
           files: dist-electron/*.exe
           prerelease: false
         env:

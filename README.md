@@ -60,9 +60,9 @@ Unlike cloud-based dubbing services that upload your videos and charge recurring
 ## 🚀 Platforms & Download
 
 ### 💻 1. Windows PC Desktop App (Recommended — 100% Offline)
-- **Download Link**: [DubStudio Windows PC (Latest Release)](https://github.com/Malaviya24/SRT-to-Audio-Gen-TTS-/releases/tag/latest-windows)
-  - **`DubStudio.Setup.0.1.0.exe` (Recommended)**: Full Windows installer (~915 MB) with AI voice weights + native FFmpeg pre-bundled offline and fast `<1s` launch.
-  - **`DubStudio.0.1.0.exe` (Portable)**: Standalone executable (~915 MB, unpacks to temp on startup).
+- **Download Latest Installer**: [DubStudio Windows PC (Latest Release)](https://github.com/Malaviya24/SRT-to-Audio-Gen-TTS-/releases/latest)
+  - **`DubStudio.Setup.<version>.exe` (Recommended)**: Full Windows installer (~915 MB) with AI voice weights + native FFmpeg pre-bundled offline and fast `<1s` launch.
+  - **`DubStudio.<version>.exe` (Portable)**: Standalone executable (~915 MB, unpacks to temp on startup).
 
 ### 🌐 2. Web Application (Browser)
 - **Live URL**: [https://ai-dubbing-six.vercel.app/](https://ai-dubbing-six.vercel.app/) *(caches model in browser `CacheStorage` and uses WebGPU/WASM).*
