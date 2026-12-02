@@ -21,6 +21,8 @@ interface TopBarProps {
   onSettingsChange: (s: Partial<GlobalSettings>) => void;
   onOpenVoiceSamples: () => void;
   onExport: (format: ExportFormat) => void;
+  onOpenExportModal?: () => void;
+  activePresetLabel?: string;
   hasMedia: boolean;
   hasVideo: boolean;
   hasSegments?: boolean;
@@ -86,6 +88,8 @@ export default function TopBar({
   onSettingsChange,
   onOpenVoiceSamples,
   onExport,
+  onOpenExportModal,
+  activePresetLabel,
   hasMedia,
   hasVideo,
   hasSegments = false,
@@ -657,8 +661,29 @@ export default function TopBar({
 
           {exportOpen && (
             <div
-              className="animate-apple-slide apple-modal absolute right-0 top-full mt-2 rounded-xl overflow-hidden z-50 min-w-[240px] p-1"
+              className="animate-apple-slide apple-modal absolute right-0 top-full mt-2 rounded-xl overflow-hidden z-50 min-w-[270px] p-1"
             >
+              {onOpenExportModal && (
+                <>
+                  <button
+                    onClick={() => {
+                      setExportOpen(false);
+                      onOpenExportModal();
+                    }}
+                    className="apple-btn w-full text-left px-3 py-2 rounded-lg text-xs font-semibold text-white
+                               bg-[#0A84FF]/20 hover:bg-[#0A84FF]/35 border border-[#0A84FF]/30 flex items-center justify-between gap-2"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Film size={13} className="text-[#5AC8FA]" />
+                      YouTube / Shorts / IG Reels…
+                    </span>
+                    {activePresetLabel && (
+                      <span className="text-[10px] text-[#5AC8FA] mono">{activePresetLabel}</span>
+                    )}
+                  </button>
+                  <div className="my-1 border-t border-white/[0.08]" />
+                </>
+              )}
               <button
                 onClick={() => (hasMedia || hasSegments || Boolean(bgAudioName)) && handleExport("wav")}
                 disabled={!hasMedia && !hasSegments && !bgAudioName}
@@ -678,7 +703,7 @@ export default function TopBar({
                            disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <Download size={12} className="text-[#0A84FF]" />
-                Download Dubbed Video (.mp4)
+                Quick Export MP4 ({activePresetLabel || "Current"})
                 {!hasVideo && (
                   <span className="ml-auto text-[10px] text-[#8E95A5]">(video only)</span>
                 )}

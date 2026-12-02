@@ -150,3 +150,55 @@ export interface NativeExportProgress {
   stage: string;
   encoder?: string;
 }
+
+export type ExportPlatformPreset =
+  | "original"
+  | "youtube"
+  | "youtube_4k"
+  | "yt_shorts"
+  | "ig_reel"
+  | "ig_feed";
+
+export type VideoFitMode = "crop-fill" | "fit-blur" | "fit-black";
+
+export interface VideoFramingConfig {
+  preset: ExportPlatformPreset;
+  targetWidth: number;
+  targetHeight: number;
+  fitMode: VideoFitMode;
+  zoom: number; // 1.0 to 4.0
+  panX: number; // -1.0 to +1.0
+  panY: number; // -1.0 to +1.0
+  blurStrength?: number;
+}
+
+export interface PreviewTextOverlay {
+  id: string;
+  text: string;
+  xPercent: number; // 0..100 center anchor
+  yPercent: number; // 0..100 center anchor
+  fontSizePx: number; // Relative to 1080p short edge
+  fontFamily: string;
+  color: string;
+  backgroundColor: string;
+  backgroundOpacity: number; // 0..1
+  strokeColor: string;
+  strokeWidth: number;
+  shadow: boolean;
+  fontWeight: "600" | "700" | "800";
+  textAlign: "left" | "center" | "right";
+  startTime: number;
+  endTime: number | null; // null = entire video duration
+  visible: boolean;
+}
+
+export interface RenderedOverlayAsset {
+  id: string;
+  pngBytes: Uint8Array;
+  xPx: number;
+  yPx: number;
+  width: number;
+  height: number;
+  startTime: number;
+  endTime: number;
+}

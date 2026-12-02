@@ -11,6 +11,7 @@ import SegmentList from "@/components/SegmentList";
 import ModelDownloadModal, { type ModelDownloadStats } from "@/components/ModelDownloadModal";
 import VoiceSamplesModal, { DEFAULT_SAMPLE_TEXT, VOICE_PRESETS } from "@/components/VoiceSamplesModal";
 import ExportProgressModal from "@/components/ExportProgressModal";
+import ExportModal from "@/components/ExportModal";
 
 // Lib
 import {
@@ -44,6 +45,12 @@ import { prepareExportTimelinePlan, stitchAudio } from "@/lib/audioStitcher";
 import { audioDspWorker } from "@/lib/dspWorkerClient";
 import { probeSystemHardware } from "@/lib/gpuProfiler";
 import { muxAndExportVideo } from "@/lib/videoMuxer";
+import {
+  DEFAULT_FRAMING_CONFIG,
+  PLATFORM_PRESETS,
+  resolveTargetDimensions,
+} from "@/lib/videoFraming";
+import { renderAllOverlaysToPng } from "@/lib/textOverlayRenderer";
 
 // Types
 import type {
@@ -53,8 +60,10 @@ import type {
   ExportSpeedProfile,
   BackgroundAudioConfig,
   GpuComputeMode,
+  PreviewTextOverlay,
   SystemHardwareProfile,
   VideoEncoderMode,
+  VideoFramingConfig,
 } from "@/types/dubbing";
 
 export default function Home() {
@@ -108,6 +117,9 @@ export default function Home() {
   const [waveformDuration, setWaveformDuration] = useState<number>(0);
   const [waveformAudioUrl, setWaveformAudioUrl] = useState<string | null>(null);
   const [isExtractingAudio, setIsExtractingAudio] = useState<boolean>(false);
+  const [showExportModal, setShowExportModal] = useState(false);
+  const [videoFraming, setVideoFraming] = useState<VideoFramingConfig>(DEFAULT_FRAMING_CONFIG);
+  const [textOverlays, setTextOverlays] = useState<PreviewTextOverlay[]>([]);
   const [settings, setSettings] = useState<GlobalSettings>({
     lang: "hi",
     voice: "M2",
@@ -134,6 +146,14 @@ export default function Home() {
   const mediaPreviewRef = useRef<MediaPreviewHandle | null>(null);
   const segmentsRef = useRef<DubbingSegment[]>([]);
   segmentsRef.current = segments;
+  const videoFramingRef = useRef<VideoFramingConfig>(videoFraming);
+  videoFramingRef.current = videoFraming;
+  const textOverlaysRef = useRef<PreviewTextOverlay[]>(textOverlays);
+  textOverlaysRef.current = textOverlays;
+
+  const handleFramingChange = useCallback((patch: Partial<VideoFramingConfig>) => {
+    setVideoFraming((prev) => ({ ...prev, ...patch }));
+  }, []);
   const originalAudioBufferRef = useRef<AudioBuffer | null>(null);
   const bgAudioBufferRef = useRef<AudioBuffer | null>(null);
   const bgEnergyScaleRef = useRef<number>(1.0);
@@ -1782,10 +1802,7 @@ export default function Home() {
 
           const activeDims = mediaPreviewRef.current?.getVideoDimensions?.();
           let dims = activeDims || { width: 1920, height: 1080 };
-          if (!activeDims && (freezePoints.length > 0 || speedUpRanges.length > 0) && mediaURL) {
-            setStatusMessage(
-              `Rendering MP4 (${freezePoints.length} freeze, ${speedUpRanges.length} speed-up across ${timelineChunks.length} frame-locked chunks)...`
-            );
+          if (!activeDims && mediaURL) {
             dims = await new Promise<{ width: number; height: number }>((resolve) => {
               const v = document.createElement("video");
               v.src = mediaURL;
@@ -1797,6 +1814,30 @@ export default function Home() {
               v.onerror = () => resolve({ width: 1920, height: 1080 });
             });
           }
+
+          const activeFraming = videoFramingRef.current;
+          const activeOverlays = textOverlaysRef.current;
+          const targetDims = resolveTargetDimensions(activeFraming.preset, dims);
+          const renderedOverlays =
+            activeOverlays.length > 0
+              ? await renderAllOverlaysToPng(
+                  activeOverlays,
+                  targetDims.width,
+                  targetDims.height,
+                  expectedOutDur
+                )
+              : [];
+
+          const presetSuffix =
+            activeFraming.preset === "original" ? "video" : activeFraming.preset;
+          const outFilename = `dubbed_${presetSuffix}.mp4`;
+
+          if (freezePoints.length > 0 || speedUpRanges.length > 0) {
+            setStatusMessage(
+              `Rendering MP4 (${freezePoints.length} freeze, ${speedUpRanges.length} speed-up across ${timelineChunks.length} chunks)...`
+            );
+          }
+
           const outcome = await muxAndExportVideo(
             mediaFile,
             wav,
@@ -1818,7 +1859,9 @@ export default function Home() {
               exportQuality: settingsRef.current?.exportQuality ?? "fast",
               cpuThreads: settingsRef.current?.cpuThreads ?? 0,
               nativeFfmpegAvailable: Boolean(hardwareProfile?.nativeFfmpegAvailable),
-              defaultFilename: "dubbed_video.mp4",
+              defaultFilename: outFilename,
+              framing: activeFraming,
+              renderedOverlays,
             }
           );
           if (outcome.canceled) {
@@ -1827,7 +1870,7 @@ export default function Home() {
             return;
           }
           if (outcome.blob && !outcome.savedToDisk) {
-            await downloadBlob(outcome.blob, "dubbed_video.mp4", "video/mp4");
+            await downloadBlob(outcome.blob, outFilename, "video/mp4");
           } else if (outcome.savedToDisk) {
             setStatusMessage(
               `Export saved natively via ${outcome.encoder || "FFmpeg"}!`
@@ -2161,6 +2204,8 @@ export default function Home() {
         onSettingsChange={handleSettingsChange}
         onOpenVoiceSamples={handleOpenVoiceSamples}
         onExport={handleExport}
+        onOpenExportModal={() => setShowExportModal(true)}
+        activePresetLabel={PLATFORM_PRESETS[videoFraming.preset]?.shortLabel}
         hasMedia={!!mediaFile}
         hasVideo={isVideo}
         hasSegments={segments.length > 0}
@@ -2199,6 +2244,10 @@ export default function Home() {
           onBgConfigChange={handleBgConfigChange}
           onBgAutoAlign={handleBgAutoAlign}
           onAddFreezeAtTime={handleAddFreezeAtTime}
+          framing={videoFraming}
+          onFramingChange={handleFramingChange}
+          textOverlays={textOverlays}
+          onTextOverlaysChange={setTextOverlays}
           />
         </div>
 
@@ -2350,6 +2399,24 @@ export default function Home() {
             ? handleCancelExport
             : undefined
         }
+      />
+
+      <ExportModal
+        isOpen={showExportModal}
+        onClose={() => setShowExportModal(false)}
+        onExport={handleExport}
+        hasMedia={!!mediaFile}
+        hasVideo={isVideo}
+        hasSegments={segments.length > 0}
+        hasBgAudio={Boolean(bgAudioConfig)}
+        isExporting={isExporting}
+        framing={videoFraming}
+        onFramingChange={handleFramingChange}
+        sourceDims={mediaPreviewRef.current?.getVideoDimensions?.() ?? null}
+        textOverlays={textOverlays}
+        freezeCount={getFreezePoints(segments).length}
+        speedUpCount={getSpeedUpRanges(segments).length}
+        hardwareProfile={hardwareProfile}
       />
     </div>
   );

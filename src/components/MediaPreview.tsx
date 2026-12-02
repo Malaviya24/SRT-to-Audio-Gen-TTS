@@ -8,8 +8,41 @@ import React, {
   useImperativeHandle,
   forwardRef,
 } from "react";
-import { Play, Pause, Volume2, VolumeX, Upload, Maximize2, Minimize2, Music2, RefreshCw } from "lucide-react";
-import { BackgroundAudioConfig, DubbingSegment } from "@/types/dubbing";
+import {
+  Play,
+  Pause,
+  Volume2,
+  VolumeX,
+  Upload,
+  Maximize2,
+  Minimize2,
+  Music2,
+  RefreshCw,
+  Crop,
+  Type,
+  Shield,
+  RotateCcw,
+  ZoomIn,
+} from "lucide-react";
+import {
+  BackgroundAudioConfig,
+  DubbingSegment,
+  PreviewTextOverlay,
+  VideoFitMode,
+  VideoFramingConfig,
+} from "@/types/dubbing";
+import {
+  DEFAULT_FRAMING_CONFIG,
+  PLATFORM_PRESETS,
+  clamp,
+  computeFramingGeometry,
+  resolveTargetDimensions,
+} from "@/lib/videoFraming";
+import {
+  createDefaultTextOverlay,
+  getOverlayScaleFactor,
+} from "@/lib/textOverlayRenderer";
+import TextOverlayInspector from "@/components/TextOverlayInspector";
 import {
   getFreezePoints,
   getSpeedUpRanges,
@@ -34,6 +67,10 @@ interface MediaPreviewProps {
   bgTimelineBuffer?: AudioBuffer | null;
   onBgConfigChange?: (patch: Partial<BackgroundAudioConfig>) => void;
   onBgAutoAlign?: () => void;
+  framing?: VideoFramingConfig;
+  onFramingChange?: (patch: Partial<VideoFramingConfig>) => void;
+  textOverlays?: PreviewTextOverlay[];
+  onTextOverlaysChange?: (overlays: PreviewTextOverlay[]) => void;
 }
 
 export interface MediaPreviewHandle {
@@ -68,6 +105,10 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
       bgTimelineBuffer,
       onBgConfigChange,
       onBgAutoAlign,
+      framing,
+      onFramingChange,
+      textOverlays = [],
+      onTextOverlaysChange,
     },
     ref
   ) => {
@@ -113,6 +154,73 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
     const isSinglePreviewRef = useRef(false);
     const singlePreviewSegIdRef = useRef<number | null>(null);
     const singlePreviewHasEndFreezeRef = useRef(false);
+
+    // ── Social Framing, Crop/Zoom & Text Overlay Studio State ────────────────
+    const [cropMode, setCropMode] = useState(false);
+    const [showTextEditor, setShowTextEditor] = useState(false);
+    const [selectedOverlayId, setSelectedOverlayId] = useState<string | null>(null);
+    const [showSafeZones, setShowSafeZones] = useState(false);
+    const [sourceDims, setSourceDims] = useState<{ width: number; height: number } | null>(null);
+    const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
+      width: 640,
+      height: 360,
+    });
+    const [snapLines, setSnapLines] = useState<{ xCenter: boolean; yCenter: boolean }>({
+      xCenter: false,
+      yCenter: false,
+    });
+    const stageRef = useRef<HTMLDivElement>(null);
+    const blurCanvasRef = useRef<HTMLCanvasElement>(null);
+    const dragStateRef = useRef<
+      | { kind: "crop"; startX: number; startY: number; startPanX: number; startPanY: number; moved: boolean }
+      | { kind: "text"; id: string; startX: number; startY: number; startXPct: number; startYPct: number }
+      | null
+    >(null);
+
+    const activeFraming = framing ?? DEFAULT_FRAMING_CONFIG;
+    const framingGeo = useMemo(
+      () => computeFramingGeometry(sourceDims, activeFraming),
+      [sourceDims, activeFraming]
+    );
+    const overlayScale = useMemo(
+      () => getOverlayScaleFactor(stageSize.width || 640, stageSize.height || 360),
+      [stageSize.width, stageSize.height]
+    );
+
+    const drawBlurBgFrame = useCallback(() => {
+      if (activeFraming.fitMode !== "fit-blur") return;
+      const vid = videoRef.current;
+      const cvs = blurCanvasRef.current;
+      if (!vid || !cvs || vid.readyState < 2) return;
+      const ctx = cvs.getContext("2d");
+      if (!ctx) return;
+      ctx.drawImage(vid, 0, 0, cvs.width, cvs.height);
+    }, [activeFraming.fitMode]);
+
+    useEffect(() => {
+      setSourceDims(null);
+    }, [mediaURL]);
+
+    useEffect(() => {
+      if (activeFraming.fitMode === "fit-blur") {
+        drawBlurBgFrame();
+      }
+    }, [activeFraming.fitMode, drawBlurBgFrame, displayTime]);
+
+    useEffect(() => {
+      const el = stageRef.current;
+      if (!el || typeof ResizeObserver === "undefined") return;
+      const update = () => {
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          setStageSize({ width: rect.width, height: rect.height });
+        }
+      };
+      update();
+      const ro = new ResizeObserver(update);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }, [mediaURL, isVideo, activeFraming.preset, largeVideo]);
 
     // Precompute sorted structures & timeline chunks outside 60fps loop
     const sortedSegments = useMemo(
@@ -486,7 +594,17 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
       if (!el) return;
       setDuration(el.duration);
       onDurationChange(el.duration);
-    }, [isVideo, onDurationChange]);
+      if (isVideo && videoRef.current && videoRef.current.videoWidth > 0) {
+        const vw = videoRef.current.videoWidth;
+        const vh = videoRef.current.videoHeight;
+        setSourceDims((prev) =>
+          prev && prev.width === vw && prev.height === vh
+            ? prev
+            : { width: vw, height: vh }
+        );
+        drawBlurBgFrame();
+      }
+    }, [isVideo, onDurationChange, drawBlurBgFrame]);
 
     const handlePlay = useCallback(() => {
       setIsPlaying(true);
@@ -558,6 +676,7 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
 
     const handleSeeked = useCallback(() => {
       ignoreSeekResetRef.current = false;
+      drawBlurBgFrame();
       if (isSinglePreviewRef.current || isFreezeHoldRef.current) return;
       const el = isVideo ? videoRef.current : audioRef.current;
       if (el && !el.paused) {
@@ -690,6 +809,7 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
         const el = isVideo ? videoRef.current : audioRef.current;
         if (!el) return;
 
+        drawBlurBgFrame();
         const nowTime = el.currentTime;
         const prevTime = prevTickTimeRef.current;
         prevTickTimeRef.current = nowTime;
@@ -807,6 +927,129 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
       };
     }, [isPlaying, isVideo, checkAndPlaySegmentAtTime, stopScheduledAudio]);
 
+    /* ── Stage Crop/Pan & Text Drag Handlers (unconditionally declared before early return) ── */
+    const handleStagePointerDown = useCallback(
+      (e: React.PointerEvent<HTMLDivElement>) => {
+        if (!cropMode || !onFramingChange) return;
+        e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        dragStateRef.current = {
+          kind: "crop",
+          startX: e.clientX,
+          startY: e.clientY,
+          startPanX: activeFraming.panX,
+          startPanY: activeFraming.panY,
+          moved: false,
+        };
+      },
+      [cropMode, onFramingChange, activeFraming.panX, activeFraming.panY]
+    );
+
+    const handleOverlayPointerDown = useCallback(
+      (e: React.PointerEvent<HTMLDivElement>, ov: PreviewTextOverlay) => {
+        if (!onTextOverlaysChange) return;
+        e.stopPropagation();
+        e.preventDefault();
+        setSelectedOverlayId(ov.id);
+        setShowTextEditor(true);
+        stageRef.current?.setPointerCapture?.(e.pointerId);
+        dragStateRef.current = {
+          kind: "text",
+          id: ov.id,
+          startX: e.clientX,
+          startY: e.clientY,
+          startXPct: ov.xPercent,
+          startYPct: ov.yPercent,
+        };
+      },
+      [onTextOverlaysChange]
+    );
+
+    const handleStagePointerMove = useCallback(
+      (e: React.PointerEvent<HTMLDivElement>) => {
+        const drag = dragStateRef.current;
+        if (!drag || !stageRef.current) return;
+        const rect = stageRef.current.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+
+        if (drag.kind === "crop" && onFramingChange) {
+          const dx = e.clientX - drag.startX;
+          const dy = e.clientY - drag.startY;
+          if (Math.abs(dx) > 2 || Math.abs(dy) > 2) drag.moved = true;
+
+          const slackX = Math.abs(framingGeo.previewWidthPct - 100) / 2;
+          const slackY = Math.abs(framingGeo.previewHeightPct - 100) / 2;
+
+          let nextPanX = drag.startPanX;
+          let nextPanY = drag.startPanY;
+
+          if (slackX > 0.25) {
+            const deltaPctX = (dx / rect.width) * 100;
+            nextPanX = clamp(drag.startPanX + deltaPctX / slackX, -1, 1);
+            if (Math.abs(nextPanX) < 0.04) nextPanX = 0;
+          }
+          if (slackY > 0.25) {
+            const deltaPctY = (dy / rect.height) * 100;
+            nextPanY = clamp(drag.startPanY + deltaPctY / slackY, -1, 1);
+            if (Math.abs(nextPanY) < 0.04) nextPanY = 0;
+          }
+
+          onFramingChange({
+            panX: Number(nextPanX.toFixed(3)),
+            panY: Number(nextPanY.toFixed(3)),
+          });
+        } else if (drag.kind === "text" && onTextOverlaysChange) {
+          const dxPct = ((e.clientX - drag.startX) / rect.width) * 100;
+          const dyPct = ((e.clientY - drag.startY) / rect.height) * 100;
+          let nx = clamp(drag.startXPct + dxPct, 4, 96);
+          let ny = clamp(drag.startYPct + dyPct, 4, 96);
+          const snapX = Math.abs(nx - 50) < 1.8;
+          const snapY = Math.abs(ny - 50) < 1.8;
+          if (snapX) nx = 50;
+          if (snapY) ny = 50;
+          setSnapLines({ xCenter: snapX, yCenter: snapY });
+          onTextOverlaysChange(
+            textOverlays.map((o) =>
+              o.id === drag.id
+                ? { ...o, xPercent: Number(nx.toFixed(2)), yPercent: Number(ny.toFixed(2)) }
+                : o
+            )
+          );
+        }
+      },
+      [
+        onFramingChange,
+        onTextOverlaysChange,
+        textOverlays,
+        framingGeo.previewWidthPct,
+        framingGeo.previewHeightPct,
+      ]
+    );
+
+    const handleStagePointerUp = useCallback(
+      (e: React.PointerEvent<HTMLDivElement>) => {
+        const drag = dragStateRef.current;
+        if (!drag) return;
+        dragStateRef.current = null;
+        setSnapLines({ xCenter: false, yCenter: false });
+        if (stageRef.current?.hasPointerCapture?.(e.pointerId)) {
+          stageRef.current.releasePointerCapture(e.pointerId);
+        }
+      },
+      []
+    );
+
+    const handleStageWheel = useCallback(
+      (e: React.WheelEvent<HTMLDivElement>) => {
+        if (!cropMode || !onFramingChange) return;
+        e.preventDefault();
+        const delta = e.deltaY < 0 ? 0.1 : -0.1;
+        const nextZoom = clamp(Number((activeFraming.zoom + delta).toFixed(2)), 1, 4);
+        onFramingChange({ zoom: nextZoom });
+      },
+      [cropMode, onFramingChange, activeFraming.zoom]
+    );
+
     /* ── No media placeholder ── */
     if (!mediaURL) {
       return (
@@ -825,34 +1068,375 @@ const MediaPreview = forwardRef<MediaPreviewHandle, MediaPreviewProps>(
       <div
         className="apple-card rounded-2xl p-3.5 sm:p-4 flex flex-col gap-3"
       >
-        {/* ── Video element ── */}
+        {/* ── Video Stage + Crop/Zoom/Aspect/Text Studio ── */}
         {isVideo && (
-          <div
-            className={`relative w-full mx-auto rounded-xl bg-black overflow-hidden border border-white/[0.08] shadow-[0_12px_36px_rgba(0,0,0,0.6)] transition-all duration-300 ${largeVideo ? "max-w-4xl max-h-[460px]" : "max-w-xl max-h-56"
-              }`}
-          >
-            <video
-              ref={videoRef}
-              src={mediaURL}
-              onClick={togglePlay}
-              className={`w-full object-contain cursor-pointer ${largeVideo ? "max-h-[460px]" : "max-h-56"
+          <div className="flex flex-col gap-2.5">
+            {/* Quick Studio Framing Toolbar */}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              {/* Aspect / Platform Preset Pills */}
+              <div className="flex flex-wrap items-center gap-1">
+                {(
+                  ["original", "youtube", "yt_shorts", "ig_reel", "ig_feed"] as const
+                ).map((pid) => {
+                  const spec = PLATFORM_PRESETS[pid];
+                  const active = activeFraming.preset === pid;
+                  return (
+                    <button
+                      key={pid}
+                      type="button"
+                      onClick={() => {
+                        if (!onFramingChange) return;
+                        const dims = resolveTargetDimensions(pid, sourceDims);
+                        onFramingChange({
+                          preset: pid,
+                          targetWidth: dims.width,
+                          targetHeight: dims.height,
+                        });
+                      }}
+                      className={`apple-btn px-2 py-1 rounded-lg border text-[11px] font-medium transition-all ${
+                        active
+                          ? "bg-[#0A84FF]/25 border-[#0A84FF] text-white"
+                          : "bg-white/[0.04] border-white/[0.08] text-[#9BA3B4] hover:text-white hover:bg-white/[0.08]"
+                      }`}
+                      title={spec.description}
+                    >
+                      {spec.shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Fit Mode + Crop + Safe Zones + Text Controls */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex items-center rounded-lg bg-white/[0.04] border border-white/[0.08] p-0.5">
+                  {(
+                    [
+                      { id: "crop-fill", label: "Fill" },
+                      { id: "fit-blur", label: "Blur BG" },
+                      { id: "fit-black", label: "Black" },
+                    ] as Array<{ id: VideoFitMode; label: string }>
+                  ).map((fm) => (
+                    <button
+                      key={fm.id}
+                      type="button"
+                      onClick={() => onFramingChange?.({ fitMode: fm.id })}
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-medium transition-all ${
+                        activeFraming.fitMode === fm.id
+                          ? "bg-[#5E5CE6]/40 text-white"
+                          : "text-[#8E95A5] hover:text-white"
+                      }`}
+                    >
+                      {fm.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Zoom Slider */}
+                <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-white/[0.04] border border-white/[0.08]">
+                  <ZoomIn size={11} className="text-[#5AC8FA]" />
+                  <input
+                    type="range"
+                    min={1}
+                    max={4}
+                    step={0.05}
+                    value={activeFraming.zoom}
+                    onChange={(e) =>
+                      onFramingChange?.({ zoom: Number(e.target.value) })
+                    }
+                    className="w-16 sm:w-20 h-1 accent-[#0A84FF] cursor-pointer"
+                    title={`Video Zoom (${activeFraming.zoom.toFixed(2)}×)`}
+                  />
+                  <span className="mono text-[10px] text-[#5AC8FA] w-8">
+                    {activeFraming.zoom.toFixed(1)}×
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setCropMode((c) => !c)}
+                  className={`apple-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-all ${
+                    cropMode
+                      ? "bg-amber-500/25 border-amber-400 text-amber-200"
+                      : "bg-white/[0.04] border-white/[0.08] text-[#B0B7C6] hover:text-white"
+                  }`}
+                  title="Enable drag-to-pan & scroll-to-zoom directly on video"
+                >
+                  <Crop size={11} />
+                  {cropMode ? "Pan Active" : "Crop / Pan"}
+                </button>
+
+                {(activeFraming.zoom > 1.01 ||
+                  Math.abs(activeFraming.panX) > 0.01 ||
+                  Math.abs(activeFraming.panY) > 0.01) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onFramingChange?.({ zoom: 1, panX: 0, panY: 0 })
+                    }
+                    className="apple-btn p-1.5 rounded-lg bg-white/[0.04] border border-white/[0.08] text-[#9BA3B4] hover:text-white"
+                    title="Reset Zoom & Pan"
+                  >
+                    <RotateCcw size={11} />
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setShowSafeZones((s) => !s)}
+                  className={`apple-btn inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-medium transition-all ${
+                    showSafeZones
+                      ? "bg-emerald-500/20 border-emerald-400/60 text-emerald-200"
+                      : "bg-white/[0.04] border-white/[0.08] text-[#8E95A5] hover:text-white"
+                  }`}
+                  title="Show YouTube Shorts / Instagram Reels UI safe zones"
+                >
+                  <Shield size={11} />
+                  Safe Zone
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !showTextEditor;
+                    setShowTextEditor(next);
+                    if (next && textOverlays.length === 0 && onTextOverlaysChange) {
+                      const starter = createDefaultTextOverlay({
+                        text: "Your Title Here",
+                        yPercent: 20,
+                      });
+                      onTextOverlaysChange([starter]);
+                      setSelectedOverlayId(starter.id);
+                    } else if (next && !selectedOverlayId && textOverlays[0]) {
+                      setSelectedOverlayId(textOverlays[0].id);
+                    }
+                  }}
+                  className={`apple-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-all ${
+                    showTextEditor || textOverlays.length > 0
+                      ? "bg-[#5E5CE6]/25 border-[#818CF8] text-white"
+                      : "bg-white/[0.04] border-white/[0.08] text-[#B0B7C6] hover:text-white"
+                  }`}
+                  title="Add & edit burned-in text overlays on preview"
+                >
+                  <Type size={11} />
+                  Text{textOverlays.length > 0 ? ` (${textOverlays.length})` : ""}
+                </button>
+              </div>
+            </div>
+
+            {/* Stage Outer Backdrop */}
+            <div className="relative w-full rounded-xl bg-[#050608] border border-white/[0.06] py-2 px-2 flex items-center justify-center">
+              <div
+                ref={stageRef}
+                onPointerDown={handleStagePointerDown}
+                onPointerMove={handleStagePointerMove}
+                onPointerUp={handleStagePointerUp}
+                onPointerCancel={handleStagePointerUp}
+                onWheel={handleStageWheel}
+                onDoubleClick={() => {
+                  if (cropMode && onFramingChange) {
+                    onFramingChange({ zoom: 1, panX: 0, panY: 0 });
+                  }
+                }}
+                onClick={() => {
+                  if (dragStateRef.current) return;
+                  if (!cropMode) togglePlay();
+                }}
+                className={`relative bg-black overflow-hidden rounded-lg border border-white/[0.12] shadow-[0_12px_36px_rgba(0,0,0,0.75)] select-none ${
+                  cropMode ? "cursor-grab active:cursor-grabbing ring-1 ring-amber-400/60" : "cursor-pointer"
                 }`}
-              style={{
-                aspectRatio: "16/9",
-                transform: freezeZoomInfo ? "scale(1.08)" : "scale(1)",
-                transition: freezeZoomInfo
-                  ? `transform ${freezeZoomInfo.duration}s cubic-bezier(0.22, 1, 0.36, 1)`
-                  : "transform 0.3s cubic-bezier(0.22, 1, 0.36, 1)",
-              }}
-              {...mediaEventProps}
-            />
-            <button
-              onClick={() => setLargeVideo((v) => !v)}
-              className="apple-btn absolute bottom-2.5 right-2.5 p-2 rounded-full bg-black/60 backdrop-blur-md hover:bg-black/80 text-[#E5E7EB] hover:text-white border border-white/15"
-              title={largeVideo ? "Compact video size" : "Large video size"}
-            >
-              {largeVideo ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-            </button>
+                style={
+                  framingGeo.dstH > framingGeo.dstW
+                    ? {
+                        aspectRatio: `${framingGeo.dstW} / ${framingGeo.dstH}`,
+                        height: largeVideo ? "440px" : "260px",
+                        width: "auto",
+                        maxWidth: "100%",
+                      }
+                    : {
+                        aspectRatio: `${framingGeo.dstW} / ${framingGeo.dstH}`,
+                        width: "100%",
+                        maxWidth: largeVideo ? "780px" : "460px",
+                      }
+                }
+              >
+                {/* Fit-Blur Canvas Background */}
+                {activeFraming.fitMode === "fit-blur" && (
+                  <canvas
+                    ref={blurCanvasRef}
+                    width={160}
+                    height={90}
+                    className="absolute inset-0 w-full h-full object-cover blur-xl brightness-75 scale-110 pointer-events-none"
+                  />
+                )}
+
+                {/* Positioned & Scaled Video Layer */}
+                <div
+                  className="absolute pointer-events-none"
+                  style={{
+                    left: `${framingGeo.previewCenterLeftPct}%`,
+                    top: `${framingGeo.previewCenterTopPct}%`,
+                    width: `${framingGeo.previewWidthPct}%`,
+                    height: `${framingGeo.previewHeightPct}%`,
+                    transform: `translate(-50%, -50%) scale(${freezeZoomInfo ? 1.08 : 1})`,
+                    transition: freezeZoomInfo
+                      ? `transform ${freezeZoomInfo.duration}s cubic-bezier(0.22, 1, 0.36, 1)`
+                      : "transform 0.25s cubic-bezier(0.22, 1, 0.36, 1)",
+                  }}
+                >
+                  <video
+                    ref={videoRef}
+                    src={mediaURL}
+                    className="w-full h-full object-fill block"
+                    {...mediaEventProps}
+                  />
+                </div>
+
+                {/* Live Interactive Text Overlays */}
+                {textOverlays.map((ov) => {
+                  if (!ov.visible || !ov.text.trim()) return null;
+                  const activeClock = hasTimelineTimeDiff
+                    ? currentExportTime
+                    : displayTime;
+                  const inTimeWindow =
+                    ov.endTime === null ||
+                    (activeClock >= ov.startTime && activeClock <= ov.endTime);
+                  const isSel = selectedOverlayId === ov.id && showTextEditor;
+                  if (!inTimeWindow && !isSel) return null;
+
+                  const scaledFont = Math.max(8, ov.fontSizePx * overlayScale);
+                  const padX = scaledFont * 0.48;
+                  const padY = scaledFont * 0.28;
+                  const radius = scaledFont * 0.3;
+                  const strokeScaled = Math.max(0, ov.strokeWidth * overlayScale);
+
+                  return (
+                    <div
+                      key={ov.id}
+                      onPointerDown={(e) => handleOverlayPointerDown(e, ov)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedOverlayId(ov.id);
+                        setShowTextEditor(true);
+                      }}
+                      className={`absolute z-20 cursor-move whitespace-pre-wrap break-words leading-[1.24] transition-shadow ${
+                        isSel
+                          ? "ring-2 ring-[#5AC8FA] ring-offset-1 ring-offset-black/40"
+                          : ""
+                      } ${!inTimeWindow && isSel ? "opacity-55 border border-dashed border-amber-300/70" : ""}`}
+                      style={{
+                        left: `${ov.xPercent}%`,
+                        top: `${ov.yPercent}%`,
+                        transform: "translate(-50%, -50%)",
+                        maxWidth: "90%",
+                        fontSize: `${scaledFont}px`,
+                        fontFamily: ov.fontFamily,
+                        fontWeight: ov.fontWeight,
+                        textAlign: ov.textAlign,
+                        color: ov.color,
+                        padding: `${padY}px ${padX}px`,
+                        borderRadius: `${radius}px`,
+                        backgroundColor:
+                          ov.backgroundOpacity > 0.01
+                            ? (() => {
+                                const h = ov.backgroundColor.replace("#", "").padEnd(6, "0");
+                                const r = parseInt(h.slice(0, 2), 16) || 0;
+                                const g = parseInt(h.slice(2, 4), 16) || 0;
+                                const b = parseInt(h.slice(4, 6), 16) || 0;
+                                return `rgba(${r},${g},${b},${ov.backgroundOpacity})`;
+                              })()
+                            : "transparent",
+                        WebkitTextStroke:
+                          strokeScaled > 0
+                            ? `${strokeScaled * 1.6}px ${ov.strokeColor}`
+                            : undefined,
+                        paintOrder: "stroke fill",
+                        textShadow: ov.shadow
+                          ? `0px ${Math.max(1, scaledFont * 0.06)}px ${Math.max(2, scaledFont * 0.16)}px rgba(0,0,0,0.75)`
+                          : undefined,
+                      }}
+                      title="Drag to move · Click to edit"
+                    >
+                      {ov.text}
+                    </div>
+                  );
+                })}
+
+                {/* Drag Center Snap Crosshairs */}
+                {snapLines.xCenter && (
+                  <div className="absolute inset-y-0 left-1/2 w-px bg-[#5AC8FA]/90 pointer-events-none z-30" />
+                )}
+                {snapLines.yCenter && (
+                  <div className="absolute inset-x-0 top-1/2 h-px bg-[#5AC8FA]/90 pointer-events-none z-30" />
+                )}
+
+                {/* Safe-Zone Guide Overlay (Non-Exported Visual Aid) */}
+                {showSafeZones && (
+                  <div className="absolute inset-0 pointer-events-none z-25">
+                    {framingGeo.dstH > framingGeo.dstW ? (
+                      <>
+                        {/* Top status/title header bar */}
+                        <div className="absolute inset-x-0 top-0 h-[12%] bg-red-500/15 border-b border-dashed border-red-400/50 flex items-center justify-center text-[9px] text-red-200/80 font-medium">
+                          UI Top Bar Zone
+                        </div>
+                        {/* Right-side action buttons (Like / Comment / Share) */}
+                        <div className="absolute right-0 bottom-[18%] w-[16%] h-[42%] bg-red-500/15 border-l border-t border-b border-dashed border-red-400/50 flex items-center justify-center text-[8px] text-red-200/80 text-center px-0.5">
+                          Like / Share
+                        </div>
+                        {/* Bottom caption & channel bar */}
+                        <div className="absolute inset-x-0 bottom-0 h-[18%] bg-red-500/15 border-t border-dashed border-red-400/50 flex items-center justify-center text-[9px] text-red-200/80 font-medium">
+                          Caption &amp; Channel Info Safe Margin
+                        </div>
+                      </>
+                    ) : (
+                      <div className="absolute inset-[5%] border border-dashed border-emerald-400/55 rounded flex items-end justify-center pb-1">
+                        <span className="text-[9px] text-emerald-200/80 bg-black/50 px-1.5 rounded">
+                          YouTube 16:9 Action/Title Safe Area (90%)
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Crop Mode Hint Pill */}
+                {cropMode && (
+                  <div className="absolute top-2 left-2 z-30 px-2 py-0.5 rounded-full bg-amber-500/85 text-black text-[10px] font-semibold pointer-events-none">
+                    Drag to Pan · Scroll to Zoom · Double-Click Reset
+                  </div>
+                )}
+
+                {/* Target Resolution Badge */}
+                <div className="absolute bottom-2 left-2 z-30 px-2 py-0.5 rounded-md bg-black/65 backdrop-blur-md text-[10px] mono text-[#C8CDD8] border border-white/10 pointer-events-none">
+                  {framingGeo.dstW}×{framingGeo.dstH}
+                </div>
+
+                {/* Expand/Compact Video Toggle */}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setLargeVideo((v) => !v);
+                  }}
+                  className="apple-btn absolute bottom-2 right-2 z-30 p-2 rounded-full bg-black/60 backdrop-blur-md hover:bg-black/80 text-[#E5E7EB] hover:text-white border border-white/15"
+                  title={largeVideo ? "Compact preview" : "Large preview"}
+                >
+                  {largeVideo ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+                </button>
+              </div>
+            </div>
+
+            {/* Expandable Text Overlay Inspector */}
+            {showTextEditor && onTextOverlaysChange && (
+              <TextOverlayInspector
+                overlays={textOverlays}
+                selectedId={selectedOverlayId}
+                currentTime={hasTimelineTimeDiff ? currentExportTime : displayTime}
+                duration={hasTimelineTimeDiff ? exportedDuration : duration}
+                segments={segments}
+                onSelect={setSelectedOverlayId}
+                onChange={onTextOverlaysChange}
+                onClose={() => setShowTextEditor(false)}
+              />
+            )}
           </div>
         )}
 

@@ -483,16 +483,17 @@ function parseFfmpegTimeSec(line) {
   return parseInt(m[1], 10) * 3600 + parseInt(m[2], 10) * 60 + parseFloat(m[3]);
 }
 
-function buildEncoderArgs(encoder, quality, cpuThreads) {
+function buildEncoderArgs(encoder, quality, cpuThreads, presetMaxRateMbps) {
   const q = ALLOWED_QUALITIES.has(quality) ? quality : "fast";
 
-  // Rate ceilings prevent massive file bloat (e.g. 800MB) while preserving crisp 1080p quality for YouTube
-  const rateLimit =
-    q === "quality"
-      ? ["-maxrate", "16M", "-bufsize", "32M"]
-      : q === "fast"
-      ? ["-maxrate", "8M", "-bufsize", "16M"]
-      : ["-maxrate", "12M", "-bufsize", "24M"];
+  // Respect social preset ceiling (e.g., 10M IG Reel, 16M YouTube, 35M 4K) while preventing file bloat
+  const baseCap =
+    q === "quality" ? 16 : q === "fast" ? 8 : 12;
+  const effectiveMaxMbps =
+    typeof presetMaxRateMbps === "number" && presetMaxRateMbps > 0
+      ? Math.max(6, Math.min(40, q === "fast" ? Math.min(baseCap + 2, presetMaxRateMbps) : Math.max(baseCap, presetMaxRateMbps)))
+      : baseCap;
+  const rateLimit = ["-maxrate", `${effectiveMaxMbps}M`, "-bufsize", `${effectiveMaxMbps * 2}M`];
 
   if (encoder === "h264_nvenc") {
     const preset = q === "quality" ? "p6" : q === "fast" ? "p4" : "p5";
@@ -804,6 +805,11 @@ ipcMain.handle("export-native-mp4", async (_event, payload) => {
     inputPath,
     dubbedWavBytes,
     chunkSpecs = [],
+    singlePassFilterComplex = "",
+    singlePassOutLabel = "v_fr",
+    presetMaxRateMbps = 14,
+    presetLabel = "Video",
+    overlayAssets = [],
     mixOriginal = false,
     originalVolume = 0.12,
     videoEncoder = "auto",
@@ -864,6 +870,21 @@ ipcMain.handle("export-native-mp4", async (_event, payload) => {
   const dubbedWavPath = path.join(workDir, "dubbed.wav");
   fs.writeFileSync(dubbedWavPath, Buffer.from(dubbedWavBytes));
 
+  // Write rasterized transparent PNG text overlay assets to temp dir
+  const overlayPaths = [];
+  if (Array.isArray(overlayAssets)) {
+    for (let i = 0; i < overlayAssets.length; i++) {
+      const ov = overlayAssets[i];
+      if (ov && ov.pngBytes) {
+        const ovPath = path.join(workDir, `overlay_${i}.png`);
+        fs.writeFileSync(ovPath, Buffer.from(ov.pngBytes));
+        overlayPaths.push(ovPath);
+      } else {
+        overlayPaths.push(null);
+      }
+    }
+  }
+
   try {
     const hasTimelineEdits = Array.isArray(chunkSpecs) && chunkSpecs.length > 0;
     const threadArgs =
@@ -894,14 +915,29 @@ ipcMain.handle("export-native-mp4", async (_event, payload) => {
           if (preSeek > 0.5) {
             a.push("-copyts", "-start_at_zero", "-ss", preSeek.toFixed(3));
           }
+          a.push("-i", inputPath);
+          if (Array.isArray(ch.overlayIndices)) {
+            for (const ovIdx of ch.overlayIndices) {
+              if (overlayPaths[ovIdx]) {
+                a.push("-i", overlayPaths[ovIdx]);
+              }
+            }
+          }
+          if (ch.filterComplex) {
+            a.push("-filter_complex", ch.filterComplex, "-map", `[${ch.outLabel || "v_fz"}]`);
+          } else if (ch.vf) {
+            a.push("-vf", ch.vf);
+          }
           a.push(
-            "-i",
-            inputPath,
-            "-vf",
-            ch.vf,
-            ...buildEncoderArgs(enc, exportQuality, cpuThreads),
+            ...buildEncoderArgs(enc, exportQuality, cpuThreads, presetMaxRateMbps),
             "-pix_fmt",
             "yuv420p",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-colorspace",
+            "bt709",
             "-video_track_timescale",
             "90000",
             "-an",
@@ -964,6 +1000,10 @@ ipcMain.handle("export-native-mp4", async (_event, payload) => {
           "aac",
           "-b:a",
           "192k",
+          "-ar",
+          "48000",
+          "-ac",
+          "2",
           "-shortest",
           "-movflags",
           "+faststart",
@@ -990,6 +1030,10 @@ ipcMain.handle("export-native-mp4", async (_event, payload) => {
           "aac",
           "-b:a",
           "192k",
+          "-ar",
+          "48000",
+          "-ac",
+          "2",
           "-shortest",
           "-movflags",
           "+faststart",
@@ -997,6 +1041,82 @@ ipcMain.handle("export-native-mp4", async (_event, payload) => {
         ];
 
       await runProcessWithProgress(ffmpegPath, muxArgs, binDir);
+    } else if (singlePassFilterComplex) {
+      // Re-encode single pass with social framing, crop/zoom, and/or PNG text overlays
+      sendProgress(18, `Native ${chosenEncoder} · ${presetLabel} (${overlayPaths.length} text layers)...`);
+      const vol = Math.max(0, Math.min(1, originalVolume)).toFixed(2);
+      const fullFilterComplex = mixOriginal
+        ? `${singlePassFilterComplex};[0:a]volume=${vol}[orig];[orig][1:a]amix=inputs=2:duration=longest:normalize=0[aout]`
+        : singlePassFilterComplex;
+
+      const buildSinglePassArgs = (enc) => {
+        const a = [
+          "-y",
+          "-hide_banner",
+          "-loglevel",
+          "info",
+          ...threadArgs,
+          "-i",
+          inputPath,
+          "-i",
+          dubbedWavPath,
+        ];
+        for (const ovPath of overlayPaths) {
+          if (ovPath) a.push("-i", ovPath);
+        }
+        a.push(
+          "-filter_complex",
+          fullFilterComplex,
+          "-map",
+          `[${singlePassOutLabel}]`,
+          "-map",
+          mixOriginal ? "[aout]" : "1:a:0",
+          ...buildEncoderArgs(enc, exportQuality, cpuThreads, presetMaxRateMbps),
+          "-pix_fmt",
+          "yuv420p",
+          "-color_primaries",
+          "bt709",
+          "-color_trc",
+          "bt709",
+          "-colorspace",
+          "bt709",
+          "-c:a",
+          "aac",
+          "-b:a",
+          "192k",
+          "-ar",
+          "48000",
+          "-ac",
+          "2",
+          "-shortest",
+          "-movflags",
+          "+faststart",
+          outputSavePath
+        );
+        return a;
+      };
+
+      const runSinglePass = async (enc) => {
+        await runProcessWithProgress(ffmpegPath, buildSinglePassArgs(enc), binDir, (line) => {
+          const tSec = parseFfmpegTimeSec(line);
+          if (tSec !== null && expectedDurationSec > 0) {
+            const pct = Math.min(98, Math.max(18, Math.round(18 + (tSec / expectedDurationSec) * 80)));
+            sendProgress(pct, `${enc} · ${presetLabel} (${pct}%)`);
+          }
+        });
+      };
+
+      try {
+        await runSinglePass(chosenEncoder);
+      } catch (err) {
+        if (!exportAbortRequested && chosenEncoder !== "libx264") {
+          appendLog("WARN", `Encoder ${chosenEncoder} failed single pass, falling back to libx264: ${err.message}`);
+          chosenEncoder = "libx264";
+          await runSinglePass("libx264");
+        } else {
+          throw err;
+        }
+      }
     } else {
       sendProgress(20, "Native direct stream copy (-c:v copy) + AAC audio mux...");
       const vol = Math.max(0, Math.min(1, originalVolume)).toFixed(2);
@@ -1021,6 +1141,10 @@ ipcMain.handle("export-native-mp4", async (_event, payload) => {
           "aac",
           "-b:a",
           "192k",
+          "-ar",
+          "48000",
+          "-ac",
+          "2",
           "-shortest",
           "-movflags",
           "+faststart",
@@ -1044,6 +1168,10 @@ ipcMain.handle("export-native-mp4", async (_event, payload) => {
           "aac",
           "-b:a",
           "192k",
+          "-ar",
+          "48000",
+          "-ac",
+          "2",
           "-shortest",
           "-movflags",
           "+faststart",
